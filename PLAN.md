@@ -61,8 +61,9 @@ The message core should remain boring in the best way: a sturdy encrypted pipe w
 
 | Component | Audience | Responsibility |
 |---|---|---|
-| `orchard-desktop` | Human users | `orchard-desktop` | Human users | Electron renderer, member management, conversation UI, local settings, system-level features |
-| `orchard-webapp` | Human users | `orchard-webapp` | Human users | browser renderer, member management, conversation UI, local settings |
+| `orchard-desktop` | Human users | Electron renderer, member management, conversation UI, local settings, system-level features |
+| `orchard-webapp` (stretch) | Human users | Browser renderer, member management, conversation UI, local settings. **Stretch goal**: a browser cannot join Hyperswarm directly, so this requires a local gateway peer or relay design that does not exist yet. Do not let it drive core schema/API decisions. |
+| `orchard-cli` | Human users | Minimal terminal client over the same local API; the first human shell for the core slice |
 | `orchard-peer` | Shared core | Bare-compatible identity, storage, replication, authorization, schemas, and messaging |
 | `orchard-agent` | AI/service peers | Headless Bare host with a JSON Lines adapter to an external agent process |
 | `orchard-testkit` | Developers | Multi-peer fixtures, deterministic convergence tests, fault injection |
@@ -349,13 +350,14 @@ Rules:
 
 | Event | Purpose |
 |---|---|
-| `workspace.genesis` | Defines workspace ID, owner, schema version, and initial policy |
+| `workspace.genesis` | Defines workspace ID, owner, schema version, initial policy, and the default `main` channel |
+| `channel.create` | Adds a named channel to the workspace; channel membership equals workspace membership |
 | `invite.create` | Records an admission capability and requested role |
 | `invite.revoke` | Invalidates an unused invite |
 | `member.add` | Binds identity, device, writer key, role, and actor kind |
 | `member.remove` | Removes future authority from a member/writer |
 | `profile.set` | Updates display metadata for an active identity |
-| `message.add` | Appends a durable message |
+| `message.add` | Appends a durable message to an existing channel |
 
 Deferred event types:
 
@@ -386,7 +388,8 @@ Deferred event types:
 ```
 
 Recommended first-cut limits:
-- One channel named `main`.
+- Multiple named channels per workspace; genesis creates `main`. `message.add` must reference an existing channel or it is rejected.
+- Channel membership equals workspace membership; no per-channel ACL in MVP.
 - `kind` is `text` or `system`.
 - Maximum text size: 32 KiB UTF-8.
 - Maximum encoded event size: 64 KiB.
@@ -487,10 +490,11 @@ Important implementation rules:
 Use a HyperDB or Hyperbee-derived view with collections similar to:
 ```text
 workspace
+channels/by-id/<channelId>
 members/by-identity/<identityKey>
 members/by-writer/<writerKey>
 invites/by-id/<inviteId>
-messages/by-order/<viewSequence>
+messages/by-channel/<channelId>/<viewSequence>
 messages/by-id/<eventId>
 messages/by-thread/<threadId>/<viewSequence>
 profiles/by-identity/<identityKey>
@@ -530,6 +534,9 @@ workspace.join
 workspace.approveJoin
 workspace.rejectJoin
 workspace.rotate
+
+channel.create
+channel.list
 
 member.list
 member.remove
@@ -597,8 +604,10 @@ orchard/
 │  │  ├─ renderer/
 │  │  ├─ workers/
 │  │  └─ forge.config.js
-│  ├─ webapp/
-│  │  ├─ ???vite+react+ts stuff???
+│  ├─ webapp/               # stretch: requires gateway-peer design first
+│  ├─ cli/
+│  │  ├─ bin.mjs
+│  │  └─ package.json
 │  └─ agent/
 │     ├─ bin.mjs
 │     ├─ jsonl-adapter.mjs
@@ -641,16 +650,16 @@ Pin the Holepunch dependency set rather than floating across versions during the
 
 ### Milestone 0: prove the vertical slice
 
-Start from the official production-shaped Pear chat scaffold.
+Headless-first: two headless peers (a human-driven CLI peer and a JSONL agent peer), no Electron until Milestone 4.
 
 Deliverables:
-- Desktop peer and headless Bare peer connect.
+- Two headless peers connect.
 - Each has separate storage.
 - One peer invites the other.
 - A signed `hello` message survives restart and offline catch-up.
-- Shared core code runs in both hosts without DOM or Electron imports.
+- Shared core code runs without DOM or Electron imports.
 
-Do not build the polished UI before this works.
+Do not build any graphical UI before this works.
 
 ### Milestone 1: protocol and identity
 
@@ -685,6 +694,7 @@ Exit checks:
 ### Milestone 3: durable messaging
 
 Deliverables:
+- `channel.create` and per-channel view queries; genesis creates `main`.
 - `message.add` with markdown text.
 - Message list and incremental subscription.
 - Reply, thread, target, and correlation fields.
@@ -700,8 +710,8 @@ Exit checks:
 ### Milestone 4: human and AI shells
 
 Deliverables:
-- Minimal desktop UI for messages, member fingerprints, invites, and sync state.
-- Webapp...
+- Minimal desktop UI for messages, channels, member fingerprints, invites, and sync state.
+- Webapp (stretch, only if a gateway-peer design is approved; must not reshape the core API).
 - Headless agent binary.
 - JSONL adapter with strict command validation.
 - Actor badges for human, agent, and service.
@@ -886,7 +896,7 @@ Recommended decisions:
 1. **One workspace, one encrypted Autobase.**
 2. **Owner is the sole MVP indexer; ordinary writers are non-indexers.**
 3. **Every AI agent has a separate identity.**
-4. **One default channel, text-only messages.**
+4. **Multiple named channels per workspace; genesis creates `main`; channel membership equals workspace membership (no per-channel ACL); text-only messages.**
 5. **Explicit owner approval for join requests.**
 6. **Compact encoded replicated events; JSON only for local IPC.**
 7. **No tool execution in the peer core.**
@@ -896,10 +906,10 @@ Recommended decisions:
 
 Questions that can remain open until after the vertical slice:
 - Whether admins should become Autobase indexers. **Yes, eventually**
-- Whether reader-only membership is worth MVP UI complexity.  **Probably not if it adds complexity- though R/W revocation is an eventual need**
+- Whether reader-only membership is worth MVP UI complexity.  **Can be post-MVP if necessary**
 - Whether agent adapters use JSONL, a local socket, or both.  **JSONL all around**
 - Whether multi-device identities share one actor profile automatically.  **No, separate**
-- Whether workspace rotation copies any prior history.  **Yes, unless its trivial to read history from an older workspace**
+- Whether workspace rotation copies any prior history.  **No, as long as readers can search history**
 - Whether message replacement and tombstones belong in version 1 or version 2.  **Version 2**
 
 ---
