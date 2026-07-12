@@ -1,0 +1,71 @@
+import b4a from 'b4a'
+import z32 from 'z32'
+import { LIMITS, isRole, isActorKind } from '@orchard/protocol'
+
+const INVITE_PREFIX = 'orchard:'
+const BINDING_REQUEST_VERSION = 1
+
+// The invite carries the read capability (workspace key + encryption key).
+// Anyone holding it can replicate and decrypt history — share it over a
+// secure channel only. Blind-pairing invites (PLAN 9) replace this at M3.
+export function encodeInvite ({ key, encryptionKey }) {
+  return INVITE_PREFIX + z32.encode(key) + ':' + z32.encode(encryptionKey)
+}
+
+export function decodeInvite (invite) {
+  try {
+    if (typeof invite !== 'string' || !invite.startsWith(INVITE_PREFIX)) throw new Error()
+    const parts = invite.slice(INVITE_PREFIX.length).split(':')
+    if (parts.length !== 2) throw new Error()
+    const key = z32.decode(parts[0])
+    const encryptionKey = z32.decode(parts[1])
+    if (key.byteLength !== 32 || encryptionKey.byteLength !== 32) throw new Error()
+    return { key, encryptionKey }
+  } catch {
+    throw new Error('invalid orchard invite code')
+  }
+}
+
+export function serializeBindingRequest ({ binding, bindingProof }) {
+  return JSON.stringify({
+    orchardBindingRequest: BINDING_REQUEST_VERSION,
+    workspaceId: b4a.toString(binding.workspaceId, 'hex'),
+    identityKey: b4a.toString(binding.identityKey, 'hex'),
+    deviceKey: b4a.toString(binding.deviceKey, 'hex'),
+    writerKey: b4a.toString(binding.writerKey, 'hex'),
+    role: binding.role,
+    actorKind: binding.actorKind,
+    displayName: binding.displayName,
+    proof: b4a.toString(bindingProof, 'hex')
+  })
+}
+
+export function parseBindingRequest (input) {
+  try {
+    const raw = typeof input === 'string' ? JSON.parse(input) : input
+    if (raw.orchardBindingRequest !== BINDING_REQUEST_VERSION) throw new Error()
+    const key32 = field => {
+      const buf = b4a.from(raw[field], 'hex')
+      if (buf.byteLength !== 32) throw new Error()
+      return buf
+    }
+    const proof = b4a.from(raw.proof, 'hex')
+    if (proof.byteLength === 0 || proof.byteLength > LIMITS.MAX_PROOF_BYTES) throw new Error()
+    if (!isRole(raw.role) || !isActorKind(raw.actorKind)) throw new Error()
+    if (typeof raw.displayName !== 'string') throw new Error()
+    return {
+      binding: {
+        workspaceId: key32('workspaceId'),
+        identityKey: key32('identityKey'),
+        deviceKey: key32('deviceKey'),
+        writerKey: key32('writerKey'),
+        role: raw.role,
+        actorKind: raw.actorKind,
+        displayName: raw.displayName
+      },
+      bindingProof: proof
+    }
+  } catch {
+    throw new Error('invalid binding request')
+  }
+}

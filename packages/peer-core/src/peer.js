@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'hypercore-crypto'
 import Corestore from 'corestore'
+import Hyperswarm from 'hyperswarm'
 import { ACTOR_KIND } from '@orchard/protocol'
 import { loadOrCreateActor } from './identity.js'
 import { Workspace } from './workspace.js'
@@ -107,9 +108,30 @@ export class Peer {
     return this._registry.map(r => ({ key: r.key, name: r.name }))
   }
 
+  async startNetworking ({ bootstrap } = {}) {
+    if (this.swarm) return
+    this.swarm = new Hyperswarm({ bootstrap })
+    this.swarm.on('connection', conn => this.store.replicate(conn))
+  }
+
+  async joinSwarm (ws) {
+    if (!this.swarm) throw new Error('call startNetworking() first')
+    const discovery = this.swarm.join(ws.discoveryKey, { server: true, client: true })
+    await discovery.flushed()
+    await this.swarm.flush()
+  }
+
+  async stopNetworking () {
+    if (!this.swarm) return
+    const swarm = this.swarm
+    this.swarm = null
+    await swarm.destroy()
+  }
+
   async close () {
     if (this.closed) return
     this.closed = true
+    await this.stopNetworking()
     for (const ws of this.workspaces.values()) {
       await ws.close()
     }

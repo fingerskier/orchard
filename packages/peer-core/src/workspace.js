@@ -254,6 +254,10 @@ export class Workspace extends EventEmitter {
     return this.base.local.key
   }
 
+  get discoveryKey () {
+    return this.base.discoveryKey
+  }
+
   get writable () {
     return this.base.writable
   }
