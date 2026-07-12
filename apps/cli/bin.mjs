@@ -141,8 +141,12 @@ async function resolveWorkspace (peer, profile = {}) {
 async function goOnline (peer, ws) {
   if (values.offline) return false
   await peer.startNetworking({ bootstrap: parseBootstrap() })
+  console.error(`orchard: swarm key ${b4a.toString(peer.swarm.keyPair.publicKey, 'hex').slice(0, 8)}`)
   peer.swarm.on('connection', conn => {
     console.error(`orchard: peer connected ${b4a.toString(conn.remotePublicKey, 'hex').slice(0, 8)}`)
+    conn.on('close', () => {
+      console.error(`orchard: peer disconnected ${b4a.toString(conn.remotePublicKey, 'hex').slice(0, 8)}`)
+    })
   })
   await peer.joinSwarm(ws)
   return true

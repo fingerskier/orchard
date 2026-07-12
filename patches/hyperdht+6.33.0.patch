@@ -1,0 +1,17 @@
+diff --git a/node_modules/hyperdht/lib/server.js b/node_modules/hyperdht/lib/server.js
+index cea9afd..1cc2ce8 100644
+--- a/node_modules/hyperdht/lib/server.js
++++ b/node_modules/hyperdht/lib/server.js
+@@ -543,7 +543,11 @@ module.exports = class Server extends EventEmitter {
+     if (!p.remoteHolepunching && !stable) {
+       stable = await p.analyze(true)
+       if (p.destroyed) return null
+-      if (!stable) return this._abort(h)
++      // An unstable analysis must not abort while the LAN/passive prepunch
++      // grace window is open: the same-LAN shortcut completes through the
++      // rawStream firewall callback, and h.prepunching already aborts on
++      // HANDSHAKE_INITIAL_TIMEOUT if it never does.
++      if (!stable && !h.prepunching) return this._abort(h)
+     }
+ 
+     // Fast mode! If we are consistent and the remote has opened a session to us (remoteAddress)

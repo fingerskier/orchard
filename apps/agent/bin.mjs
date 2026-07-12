@@ -53,13 +53,22 @@ class AgentShell {
     this.wasWritable = ws.writable
     if (!values.offline) {
       await this.peer.startNetworking({ bootstrap })
+      console.error(`orchard-agent: swarm key ${b4a.toString(this.peer.swarm.keyPair.publicKey, 'hex').slice(0, 8)}`)
       this.peer.swarm.on('connection', conn => {
         console.error(`orchard-agent: peer connected ${b4a.toString(conn.remotePublicKey, 'hex').slice(0, 8)}`)
+        conn.on('close', () => {
+          console.error(`orchard-agent: peer disconnected ${b4a.toString(conn.remotePublicKey, 'hex').slice(0, 8)}`)
+        })
       })
       await this.peer.joinSwarm(ws)
     }
     // poll: catches both replicated updates and local writable flips
-    this.pump = setInterval(() => this._tick().catch(() => {}), 250)
+    this.pump = setInterval(() => this._tick().catch(err => {
+      if (err.message !== this._lastTickError) {
+        this._lastTickError = err.message
+        console.error(`orchard-agent: sync error: ${err.message}`)
+      }
+    }), 250)
     this.pump.unref?.()
   }
 
@@ -131,7 +140,8 @@ class AgentShell {
           event: 'status',
           identity: b4a.toString(this.peer.identityKey, 'hex'),
           workspaceId: ws ? b4a.toString(ws.key, 'hex') : null,
-          writable: ws ? ws.writable : false
+          writable: ws ? ws.writable : false,
+          connections: this.peer.swarm ? this.peer.swarm.connections.size : 0
         }]
       }
 

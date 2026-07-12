@@ -111,7 +111,20 @@ export class Peer {
   async startNetworking ({ bootstrap } = {}) {
     if (this.swarm) return
     this.swarm = new Hyperswarm({ bootstrap })
-    this.swarm.on('connection', conn => this.store.replicate(conn))
+    this.swarm.on('connection', conn => {
+      // Defer replication setup off the connection-open tick: corestore's
+      // synchronous setup here delays the dialer's first secret-stream frame
+      // past hyperdht's holepunch-abort window on same-host/same-NAT paths,
+      // killing the fresh connection and costing a ~13s timeout + retry.
+      setImmediate(() => {
+        if (conn.destroyed) return
+        try {
+          this.store.replicate(conn)
+        } catch (err) {
+          conn.destroy(err)
+        }
+      })
+    })
   }
 
   async joinSwarm (ws) {

@@ -9,10 +9,12 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm run test --workspaces --if-present"
+    "test": "npm run test --workspaces --if-present",
+    "postinstall": "patch-package"
   },
   "license": "MIT",
   "devDependencies": {
-    "brittle": "^4.1.0"
+    "brittle": "^4.1.0",
+    "patch-package": "8.0.1"
   }
 }
