@@ -1,0 +1,16 @@
+{
+  "name": "@orchard/protocol",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "node test/protocol.test.js"
+  },
+  "dependencies": {
+    "b4a": "1.8.1",
+    "compact-encoding": "3.3.0",
+    "hypercore-crypto": "3.7.0",
+    "keet-identity-key": "3.2.0",
+    "z32": "1.1.0"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@orchard/peer-core",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "node test/workspace.test.js"
+  },
+  "dependencies": {
+    "@orchard/protocol": "*",
+    "autobase": "7.28.1",
+    "b4a": "1.8.1",
+    "corestore": "7.11.0",
+    "hyperbee": "2.27.3",
+    "hypercore-crypto": "3.7.0",
+    "hyperswarm": "4.17.0",
+    "keet-identity-key": "3.2.0",
+    "z32": "1.1.0"
+  }
+}

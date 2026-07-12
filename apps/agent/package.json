@@ -1,0 +1,13 @@
+{
+  "name": "orchard-agent",
+  "version": "0.0.1",
+  "type": "module",
+  "bin": {
+    "orchard-agent": "./bin.mjs"
+  },
+  "dependencies": {
+    "@orchard/peer-core": "*",
+    "b4a": "1.8.1",
+    "z32": "1.1.0"
+  }
+}
