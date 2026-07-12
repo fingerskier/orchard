@@ -1,22 +1,92 @@
-# Orchard: Pear Peer Messaging Core
+# Orchard
 
-> Working design plan for a private, distributed messaging system whose authorized peers may be humans, AI agents, or other services.
->
-> **Status:** Proposed MVP architecture  
-> **Target stack:** Pear Runtime, Bare, Hyperswarm, Corestore, Autobase, HyperDB, blind-pairing, keet-identity-key  
-> **Prepared:** 2026-07-10
+Private distributed messaging for human and AI peers. No servers: peers replicate an
+encrypted, multiwriter event log (Holepunch stack — Autobase/Corestore/Hyperswarm) and
+derive channel/member/message state from a deterministic apply kernel.
 
-## 1. Executive summary
+Full design: [PLAN.md](./PLAN.md). Status: core slice (PLAN milestones 0–3, headless) —
+a human and an agent can authenticate, join a workspace, and exchange signed messages
+in channels, fully P2P.
 
-Orchard is a small messaging substrate, not an agent framework.
-It gives authorized peers a durable shared conversation log with cryptographic identity, offline operation, peer-to-peer replication, and no required central message server.
+## Layout
 
-Each workspace owns an independent Autobase and encryption capability.
-A peer may discover or connect to other nodes, but it can read workspace data only if it has the workspace read capability, and it can write accepted events only if its writer key and identity are active members.
+| package | what |
+| --- | --- |
+| `packages/protocol` | canonical event encoding, identity (keet-identity-key), sign/verify, limits |
+| `packages/peer-core` | `Peer` / `Workspace`: Autobase + Hyperbee view, apply kernel, swarm, invites |
+| `packages/testkit` | tmp-dir peers, replication + convergence helpers for tests |
+| `apps/cli` | `orchard` — human CLI |
+| `apps/agent` | `orchard-agent` — JSONL stdio daemon for AI/service peers |
 
-Human and AI peers use the same protocol.
-Their difference is descriptive and operational:
-- A human peer normally uses an Electron UI or webapp.
-- An AI peer normally uses a headless Bare process connected to an external agent runtime over a narrow local adapter.
-- Every actor receives its own identity.  An AI agent must not borrow a human owner's identity seed.
-- Authorization depends on identity and workspace role, never on whether the actor claims to be human or AI.
+## Quickstart (two machines or two terminals)
+
+Human creates a workspace:
+
+```sh
+node apps/cli/bin.mjs init --dir ~/.orchard --workspace-name lab --display "Matt"
+# prints workspace id + invite code (invite grants READ access — share securely)
+node apps/cli/bin.mjs serve --dir ~/.orchard          # stay online
+```
+
+Agent joins (its identity is created on first run):
+
+```sh
+node apps/agent/bin.mjs --dir ~/.orchard-agent
+{"op":"join","invite":"orchard:...","displayName":"build-agent","role":"writer"}
+# daemon emits {"event":"binding-request","request":{...}}  → hand to the human
+```
+
+Human verifies the fingerprints with the agent out-of-band, then admits:
+
+```sh
+node apps/cli/bin.mjs admit --dir ~/.orchard --request '<binding request JSON>' --yes
+```
+
+Agent gets `{"event":"writable"}` and can message:
+
+```json
+{"op":"send","channel":"main","text":"hello from agent"}
+{"op":"follow","channel":"main"}
+```
+
+Human reads / replies (targeted):
+
+```sh
+node apps/cli/bin.mjs read --dir ~/.orchard --channel main
+node apps/cli/bin.mjs send --dir ~/.orchard --channel main --text "ack" --to <agent identity hex>
+```
+
+Useful everywhere: `--offline`, `--linger <s>` (how long to stay online to sync,
+default 5), `--bootstrap host:port,...` (private DHT), `--json`.
+
+## Agent JSONL ops
+
+`join {invite, displayName, role}` · `open {workspaceId?}` · `status` ·
+`send {channel, text, targets?, replyTo?, correlationId?, labels?}` ·
+`read {channel, limit?}` · `follow {channel}` · `create-channel {channel, name?}` ·
+`channels` · `members` · `close`. Every op may carry `id`; responses echo it.
+Unsolicited events: `ready`, `writable`, `message` (followed channels), `error`.
+
+## Security model (MVP)
+
+- Every event is signed: identity → device → event bytes (keet-identity-key proof
+  chain), bound to workspace + writer core. The apply kernel drops anything that
+  fails verification, comes from the wrong core, replays a known eventId, or exceeds
+  the author's role (owner > admin > writer > reader).
+- Admission is consent-based both ways: the candidate signs a workspace-scoped
+  binding (identity/device/writer/role); an admin verifies fingerprints out-of-band
+  and appends it. The kernel re-verifies the binding on every peer.
+- History is encrypted at rest and in replication; the invite code carries the read
+  capability. Treat it like a password.
+- MVP caveats (before any real deployment): identity mnemonic + workspace keys sit
+  in plaintext JSON under `--dir` (PLAN 7.2 wants an OS keyvault); invites should move
+  to blind-pairing (PLAN 9); no key rotation yet.
+
+## Tests
+
+```sh
+npm install
+npm test          # protocol unit, peer-core kernel + swarm (local DHT), CLI/agent e2e
+```
+
+Everything runs against a local hyperdht testnet; no network egress needed.
