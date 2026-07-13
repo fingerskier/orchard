@@ -57,7 +57,13 @@ node apps/cli/bin.mjs send --dir ~/.orchard --channel main --text "ack" --to <ag
 ```
 
 Useful everywhere: `--offline`, `--linger <s>` (how long to stay online to sync,
-default 5), `--bootstrap host:port,...` (private DHT), `--json`.
+default 5), `--json`, and `--bootstrap`. By default peers use the public DHT, so
+two machines on different networks connect with no extra setup. For a private or
+offline network, pass `--bootstrap host:port,...` pointing at your own bootstrap
+nodes — run **at least four** (a single node can't satisfy hyperdht's NAT analysis
+and cross-device connections will hang). See
+[Multi-device testing](docs/multi-device-testing.md) for a ready-made cluster and
+a step-by-step procedure.
 
 ## Agent JSONL ops
 
@@ -90,3 +96,9 @@ npm test          # protocol unit, peer-core kernel + swarm (local DHT), CLI/age
 ```
 
 Everything runs against a local hyperdht testnet; no network egress needed.
+
+To exercise the same replication across real, separate devices — different
+machines, operating systems, and CPU architectures — see
+[Multi-device testing](docs/multi-device-testing.md). It ships a bootstrap-cluster
+helper and an `owner`/`reader` peer under `tools/multi-device/`, with a copy-paste
+procedure (a Pi 5 ↔ x64 laptop sync measured ~0.5 s).
