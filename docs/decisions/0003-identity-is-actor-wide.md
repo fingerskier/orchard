@@ -41,6 +41,15 @@ owner irremovable (`packages/peer-core/src/workspace.js`, `applyMemberAdd` /
    schedule it with the Step-2 batch, with adversarial tests (removed member
    re-admitted; old writer's withheld events still rejected; active member
    cannot be silently rebound).
+
+   *Clarified 2026-07-17 (PR #1 review):* "never rebound" is strict —
+   a writer core is bound at most once, **ever, including back to the same
+   identity**. Re-binding a removed member's retained core would
+   retroactively accept events they appended and withheld while removed,
+   defeating write revocation. Same-device re-admission therefore mints a
+   fresh writer core (`Peer.rejoinWorkspace`); autobase pins its default
+   local core via bootstrap user data, so the fresh core uses an explicit
+   keypair whose seed persists in the workspace registry.
 4. **Owner recovery in v1 is the mnemonic, and nothing else.** The owner can
    recover their identity (and thus the sole indexer) on new hardware from
    the mnemonic; note that the owner's *writer core* recovery additionally

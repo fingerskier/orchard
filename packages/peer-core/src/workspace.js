@@ -135,10 +135,12 @@ async function applyMemberAdd (event, payload, view, host, author, workspaceId) 
   const writerHex = hex(payload.writerKey)
   const existing = await getValue(view, K.memberByIdentity(identityHex))
   if (existing && existing.active) return // active members are never rebound via member.add
-  // re-admission after removal (ADR 0003): allowed with fresh keys; a writer
-  // core can only ever be bound to one identity
-  const mappedIdentity = await getValue(view, K.memberByWriter(writerHex))
-  if (mappedIdentity && mappedIdentity !== identityHex) return
+  // a writer core is bound at most once, EVER — including back to the same
+  // identity. Re-binding a removed member's old core would retroactively
+  // accept events they appended (and withheld) while removed, defeating
+  // write revocation. Re-admission requires a never-before-bound core
+  // (ADR 0003; Peer.rejoinWorkspace mints one).
+  if (await view.get(K.memberByWriter(writerHex))) return
   // one admission per candidate-signed binding: a consumed nonce can never be
   // replayed, so re-admission always requires fresh candidate consent
   const nonceHex = hex(payload.bindingNonce)
@@ -223,7 +225,7 @@ async function applyMessage (event, payload, view, author, eventIdHex) {
 }
 
 export class Workspace extends EventEmitter {
-  constructor (store, { actor, key = null, encryptionKey, displayName = '', actorKind }) {
+  constructor (store, { actor, key = null, encryptionKey, displayName = '', actorKind, writerKeyPair = null }) {
     super()
     if (!actor) throw new Error('workspace requires an actor')
     if (!encryptionKey) throw new Error('workspace requires an encryptionKey')
@@ -241,7 +243,11 @@ export class Workspace extends EventEmitter {
       apply: (nodes, view, host) => applyEvents(nodes, view, host, ctx),
       valueEncoding: 'binary',
       encryptionKey,
-      encrypt: true
+      encrypt: true,
+      // explicit local writer keypair: autobase pins its default local core
+      // via bootstrap user data, so a rejoin (fresh writer after removal,
+      // ADR 0003) must override it rather than rely on store namespacing
+      keyPair: writerKeyPair
     })
     this.base.on('update', () => this.emit('update'))
   }
@@ -258,8 +264,8 @@ export class Workspace extends EventEmitter {
     return ws
   }
 
-  static async open (store, { actor, key, encryptionKey, displayName = '', actorKind }) {
-    const ws = new Workspace(store, { actor, key, encryptionKey, displayName, actorKind })
+  static async open (store, { actor, key, encryptionKey, displayName = '', actorKind, writerKeyPair = null }) {
+    const ws = new Workspace(store, { actor, key, encryptionKey, displayName, actorKind, writerKeyPair })
     await ws.ready()
     return ws
   }

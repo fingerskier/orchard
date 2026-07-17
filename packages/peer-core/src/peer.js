@@ -88,6 +88,37 @@ export class Peer {
     return ws
   }
 
+  // Mint a fresh writer core for a workspace this peer already knows.
+  // Needed for re-admission after removal: the kernel never re-binds a
+  // previously bound writer core (even to the same identity), so a removed
+  // member re-joining from the same device must present a new core. Not for
+  // owners — the owner's authority lives in the bootstrap core.
+  async rejoinWorkspace (key, { displayName = '', actorKind = ACTOR_KIND.AGENT } = {}) {
+    const keyHex = typeof key === 'string' ? key : hex(key)
+    const record = this._registry.find(r => r.key === keyHex)
+    if (!record) throw new Error(`unknown workspace: ${keyHex}`)
+    const open = this.workspaces.get(keyHex)
+    if (open) {
+      await open.close()
+      this.workspaces.delete(keyHex)
+    }
+    // autobase pins its default local core via bootstrap user data (shared
+    // across store namespaces), so a fresh writer needs an explicit keypair.
+    // The seed persists in the registry so restarts keep the same writer.
+    record.writerSeed = hex(crypto.randomBytes(32))
+    this._saveRegistry()
+    const ws = await Workspace.open(this.store.namespace(record.alias), {
+      actor: this.actor,
+      key: unhex(record.key),
+      encryptionKey: unhex(record.encryptionKey),
+      displayName,
+      actorKind,
+      writerKeyPair: crypto.keyPair(unhex(record.writerSeed))
+    })
+    this.workspaces.set(keyHex, ws)
+    return ws
+  }
+
   async openWorkspace (key, { displayName = '', actorKind = ACTOR_KIND.HUMAN } = {}) {
     const keyHex = typeof key === 'string' ? key : hex(key)
     if (this.workspaces.has(keyHex)) return this.workspaces.get(keyHex)
@@ -98,7 +129,8 @@ export class Peer {
       key: unhex(record.key),
       encryptionKey: unhex(record.encryptionKey),
       displayName,
-      actorKind
+      actorKind,
+      writerKeyPair: record.writerSeed ? crypto.keyPair(unhex(record.writerSeed)) : null
     })
     this.workspaces.set(keyHex, ws)
     return ws

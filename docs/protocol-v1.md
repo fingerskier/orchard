@@ -218,9 +218,11 @@ Then per type:
   - **channel.create:** author can write; id valid; channel does not exist.
   - **member.add:** author is owner/admin; role is not OWNER; target identity
     has no *active* record (inactive → re-admission, ADR 0003); target
-    `writerKey` is unbound or bound to this same identity (a writer core is
-    never rebound across identities); `bindingNonce` unconsumed; binding
-    proof verifies (§5.3a) with this workspace's id. On success: consume the
+    `writerKey` has NEVER been bound — a writer core is bound at most once,
+    ever, including back to the same identity, because re-binding a removed
+    member's retained core would retroactively accept events appended (and
+    withheld) while removed; `bindingNonce` unconsumed; binding proof
+    verifies (§5.3a) with this workspace's id. On success: consume the
     nonce, write the member record (active, fresh device/writer/role), map
     the writer, and `addWriter(writerKey, indexer: false)` for writing roles.
   - **member.remove:** author is owner/admin; target exists, is active, and
@@ -241,7 +243,7 @@ clocks, filesystems, networks, or any non-replicated state.
 | --- | --- | --- |
 | never seen | admit (bind writer, consume nonce) | ignore |
 | active | ignore (never rebind) | deactivate, remove writer |
-| inactive (removed) | re-admit with fresh binding (new nonce required) | ignore |
+| inactive (removed) | re-admit with fresh binding: new nonce AND a never-before-bound writer core | ignore |
 | OWNER | n/a (genesis-only) | ignore (irremovable) |
 
 ## 8. Local interchange formats (non-replicated, versioned separately)

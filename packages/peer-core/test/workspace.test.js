@@ -284,20 +284,33 @@ test('removed member can be re-admitted (ADR 0003)', async t => {
     return !aws.writable
   }, { message: 'agent to lose write access' })
 
-  // same actor requests a fresh binding and is admitted again
-  const request = aws.requestBinding({ role: ROLE.WRITER })
+  // a fresh binding on the OLD writer core must NOT re-admit: the removed
+  // member could have appended withheld events to that core while removed
+  const staleRequest = aws.requestBinding({ role: ROLE.WRITER })
+  await hws.addMember(staleRequest)
+  await hws.update()
+  const afterStale = (await hws.listMembers()).find(m => m.identity === idHex(agent.actor))
+  t.absent(afterStale.active, 'old writer core is never re-bound')
+
+  // re-admission needs a never-before-bound core: rejoin mints one
+  const aws2 = await agent.rejoinWorkspace(b4a.toString(hws.key, 'hex'), {
+    displayName: 'build-agent',
+    actorKind: ACTOR_KIND.AGENT
+  })
+  t.unlike(aws2.writerKey, staleRequest.binding.writerKey, 'rejoin mints a fresh writer core')
+  const request = aws2.requestBinding({ role: ROLE.WRITER })
   await hws.addMember(request)
   await until(async () => {
     await hws.update()
-    await aws.update()
-    return aws.writable
+    await aws2.update()
+    return aws2.writable
   }, { message: 'agent to be re-admitted' })
 
   const member = (await hws.listMembers()).find(m => m.identity === idHex(agent.actor))
   t.ok(member.active)
   t.is(member.role, ROLE.WRITER)
-  await aws.sendMessage({ channelId: 'main', text: 'back online' })
-  await sync(hws, aws)
+  await aws2.sendMessage({ channelId: 'main', text: 'back online' })
+  await sync(hws, aws2)
   const messages = await hws.listMessages('main')
   t.is(messages.length, 1)
   t.is(messages[0].text, 'back online')
@@ -389,15 +402,20 @@ test('a consumed binding request cannot be replayed for re-admission', async t =
   const replayed = (await hws.listMembers()).find(m => m.identity === idHex(agent.actor))
   t.absent(replayed.active, 'replayed binding must not re-admit')
 
-  // a fresh request (new nonce, fresh candidate consent) does re-admit
-  const fresh = aws.requestBinding({ role: ROLE.WRITER })
+  // a fresh request (new nonce, fresh consent, never-before-bound writer
+  // core) does re-admit
+  const aws2 = await agent.rejoinWorkspace(b4a.toString(hws.key, 'hex'), {
+    displayName: 'build-agent',
+    actorKind: ACTOR_KIND.AGENT
+  })
+  const fresh = aws2.requestBinding({ role: ROLE.WRITER })
   await hws.addMember(fresh)
   await until(async () => {
     await hws.update()
-    await aws.update()
-    return aws.writable
+    await aws2.update()
+    return aws2.writable
   }, { message: 'agent to be re-admitted with fresh consent' })
-  t.ok(aws.writable)
+  t.ok(aws2.writable)
 })
 
 test('system-kind messages are reserved for owner/admin', async t => {
