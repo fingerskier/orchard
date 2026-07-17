@@ -5,6 +5,24 @@ import { LIMITS, isRole, isActorKind } from '@orchard/protocol'
 const INVITE_PREFIX = 'orchard:'
 const BINDING_REQUEST_VERSION = 1
 
+// One bootstrap grammar for every shell: undefined/'' and the literal
+// 'public' mean "use the public DHT" (hyperswarm's default); anything else
+// is a comma-separated host:port list.
+export function parseBootstrap (spec) {
+  if (spec === undefined || spec === null || spec === '' || spec === 'public') return undefined
+  if (typeof spec !== 'string') throw new Error('bootstrap must be a string')
+  const nodes = spec.split(',').map(s => s.trim()).filter(Boolean)
+  if (nodes.length === 0) return undefined
+  for (const node of nodes) {
+    const idx = node.lastIndexOf(':')
+    const port = Number(node.slice(idx + 1))
+    if (idx < 1 || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`invalid bootstrap node '${node}' — expected host:port or the literal 'public'`)
+    }
+  }
+  return nodes
+}
+
 // The invite carries the read capability (workspace key + encryption key).
 // Anyone holding it can replicate and decrypt history — share it over a
 // secure channel only. Blind-pairing invites (PLAN 9) replace this at M3.

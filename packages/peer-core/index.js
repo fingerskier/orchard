@@ -5,6 +5,7 @@ export {
   encodeInvite,
   decodeInvite,
   serializeBindingRequest,
-  parseBindingRequest
+  parseBindingRequest,
+  parseBootstrap
 } from './src/wire.js'
 export * from '@orchard/protocol'

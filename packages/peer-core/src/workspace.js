@@ -73,6 +73,7 @@ async function getAuthor (view, event) {
   if (!identityHex) return null
   const member = await getValue(view, K.memberByIdentity(identityHex))
   if (!member || !member.active) return null
+  if (member.writer !== hex(event.writerKey)) return null // stale core after re-admission
   if (member.identity !== hex(event.authorIdentity)) return null
   if (member.device !== hex(event.authorDevice)) return null
   return member
@@ -125,8 +126,12 @@ async function applyMemberAdd (event, payload, view, host, author, workspaceId) 
   if (!isRole(payload.role) || payload.role === ROLE.OWNER) return // OWNER exists only via genesis
   const identityHex = hex(payload.identityKey)
   const writerHex = hex(payload.writerKey)
-  if (await view.get(K.memberByIdentity(identityHex))) return // idempotent; MVP has no re-admission
-  if (await view.get(K.memberByWriter(writerHex))) return // one member per writer core
+  const existing = await getValue(view, K.memberByIdentity(identityHex))
+  if (existing && existing.active) return // active members are never rebound via member.add
+  // re-admission after removal (ADR 0003): allowed with fresh keys; a writer
+  // core can only ever be bound to one identity
+  const mappedIdentity = await getValue(view, K.memberByWriter(writerHex))
+  if (mappedIdentity && mappedIdentity !== identityHex) return
   const binding = {
     workspaceId,
     identityKey: payload.identityKey,
@@ -305,9 +310,23 @@ export class Workspace extends EventEmitter {
     return { binding, bindingProof: attestMemberBinding(binding, this.actor) }
   }
 
+  // local view of this peer's own membership record (null before admission)
+  async _self () {
+    await this.base.update()
+    return getValue(this.view, K.memberByIdentity(hex(this.actor.identityPublicKey)))
+  }
+
+  async _requireManagementAuthority () {
+    const me = await this._self()
+    if (!me || !me.active || !canManageMembers(me.role)) {
+      throw new Error('member management requires an active owner/admin membership')
+    }
+  }
+
   // admitter side: refuse locally before appending; the kernel re-checks everything
   async addMember ({ binding, bindingProof }) {
     if (!this.writable) throw new Error('workspace is not writable for this peer')
+    await this._requireManagementAuthority()
     if (!b4a.equals(binding.workspaceId, this.key)) {
       throw new Error('binding is scoped to a different workspace')
     }
@@ -330,6 +349,11 @@ export class Workspace extends EventEmitter {
 
   async removeMember (identityKey, { reason = '' } = {}) {
     if (!this.writable) throw new Error('workspace is not writable for this peer')
+    await this._requireManagementAuthority()
+    const target = await this.getMember(identityKey)
+    if (!target) throw new Error('unknown member')
+    if (!target.active) throw new Error('member is already removed')
+    if (target.role === ROLE.OWNER) throw new Error('the owner cannot be removed')
     return this._append(EVENT.MEMBER_REMOVE, { identityKey, reason })
   }
 

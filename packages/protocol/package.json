@@ -4,7 +4,8 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node test/protocol.test.js"
+    "test": "node test/protocol.test.js",
+    "test:unit": "node test/protocol.test.js"
   },
   "dependencies": {
     "b4a": "1.8.1",
@@ -12,5 +13,8 @@
     "hypercore-crypto": "3.7.0",
     "keet-identity-key": "3.2.0",
     "z32": "1.1.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }

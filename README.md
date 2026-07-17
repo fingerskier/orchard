@@ -4,9 +4,15 @@ Private distributed messaging for human and AI peers. No servers: peers replicat
 encrypted, multiwriter event log (Holepunch stack — Autobase/Corestore/Hyperswarm) and
 derive channel/member/message state from a deterministic apply kernel.
 
-Full design: [PLAN.md](./PLAN.md). Status: core slice (PLAN milestones 0–3, headless) —
-a human and an agent can authenticate, join a workspace, and exchange signed messages
-in channels, fully P2P.
+Full design: [PLAN.md](./PLAN.md), decisions in [docs/decisions/](docs/decisions/),
+work queue in [NEXT-STEPS.md](./NEXT-STEPS.md).
+
+Status: **headless two-peer vertical prototype** — a human and an agent can
+authenticate, join a workspace, and exchange signed messages in channels, fully
+P2P. PLAN milestones M1–M3 are partial (see
+[FINDINGS.CODEX.md](./FINDINGS.CODEX.md) for the deliverable-level accounting);
+reads are gated by key possession, not approval (ADR 0001), and secrets are
+stored in plaintext — do not use for real private data yet.
 
 ## Layout
 
@@ -25,7 +31,6 @@ Human creates a workspace:
 ```sh
 node apps/cli/bin.mjs init --dir ~/.orchard --workspace-name lab --display "Matt"
 # prints workspace id + invite code (invite grants READ access — share securely)
-node apps/cli/bin.mjs serve --dir ~/.orchard          # stay online
 ```
 
 Agent joins (its identity is created on first run):
@@ -49,11 +54,24 @@ Agent gets `{"event":"writable"}` and can message:
 {"op":"follow","channel":"main"}
 ```
 
-Human reads / replies (targeted):
+Human reads / replies (targeted); every command goes online for `--linger`
+seconds to sync, so no separate daemon is needed:
 
 ```sh
 node apps/cli/bin.mjs read --dir ~/.orchard --channel main
 node apps/cli/bin.mjs send --dir ~/.orchard --channel main --text "ack" --to <agent identity hex>
+```
+
+To keep the workspace reachable while you're away, `serve` stays online — but
+note **one process per profile**: a running `serve` holds the `--dir` lock, so
+stop it (Ctrl+C) before running other commands on the same directory.
+
+To revoke a member's future writes (their read access survives until workspace
+rotation exists — see ADR 0001/0002):
+
+```sh
+node apps/cli/bin.mjs members --dir ~/.orchard        # full identity keys
+node apps/cli/bin.mjs remove --dir ~/.orchard --identity <hex> --reason "decommissioned" --yes
 ```
 
 Useful everywhere: `--offline`, `--linger <s>` (how long to stay online to sync,
@@ -68,10 +86,13 @@ a step-by-step procedure.
 ## Agent JSONL ops
 
 `join {invite, displayName, role}` · `open {workspaceId?}` · `status` ·
-`send {channel, text, targets?, replyTo?, correlationId?, labels?}` ·
+`send {channel, text, targets?, replyTo?, threadId?, correlationId?, labels?}`
+(`replyTo`/`threadId`/`correlationId` are opaque id strings) ·
 `read {channel, limit?}` · `follow {channel}` · `create-channel {channel, name?}` ·
-`channels` · `members` · `close`. Every op may carry `id`; responses echo it.
-Unsolicited events: `ready`, `writable`, `message` (followed channels), `error`.
+`channels` · `members` · `remove {identity, reason?}` (owner/admin only) ·
+`close`. Every op may carry `id`; responses echo it.
+Unsolicited events: `ready`, `writable`, `writable-lost` (e.g. this peer was
+removed), `message` (followed channels), `error`.
 
 ## Security model (MVP)
 

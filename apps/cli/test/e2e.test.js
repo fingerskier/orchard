@@ -120,7 +120,7 @@ test('e2e: human and agent authenticate and message a channel across processes',
   // agent posts to main while the human peer is offline
   agent.send({ op: 'follow', channel: 'main', id: 'f1' })
   await agent.waitFor(e => e.event === 'following')
-  agent.send({ op: 'send', channel: 'main', text: 'hello from orchard agent', id: 's1' })
+  agent.send({ op: 'send', channel: 'main', text: 'hello from orchard agent', correlationId: 'job-42', id: 's1' })
   const sent = await agent.waitFor(e => e.event === 'sent', { name: 'agent sent' })
   t.ok(sent.eventId)
 
@@ -133,6 +133,7 @@ test('e2e: human and agent authenticate and message a channel across processes',
   t.is(read[0].text, 'hello from orchard agent')
   t.is(read[0].author, ready.identity)
   t.is(read[0].authorDisplayName, 'build-agent')
+  t.is(read[0].correlationId, 'job-42') // id strings survive the JSONL adapter
 
   // human replies, targeted at the agent; agent sees it arrive via follow
   await runCli([

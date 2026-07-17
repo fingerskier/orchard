@@ -1,7 +1,8 @@
 import test from 'brittle'
 import b4a from 'b4a'
 import crypto from 'hypercore-crypto'
-import { EVENT, ROLE, ACTOR_KIND, buildEvent, encodeEvent, fingerprint } from '@orchard/protocol'
+import { EVENT, ROLE, ACTOR_KIND, buildEvent, encodeEvent, fingerprint, attestMemberBinding } from '@orchard/protocol'
+import { parseBootstrap } from '@orchard/peer-core'
 import { createPeer, tmpDir, replicate, sync, until } from '@orchard/testkit'
 
 const idHex = actor => b4a.toString(actor.identityPublicKey, 'hex')
@@ -247,4 +248,118 @@ test('restart: identity, registry, and workspace state persist on disk', async t
   t.is(messages.length, 1)
   t.is(messages[0].text, 'durable')
   t.ok(ws2.writable)
+})
+
+test('message id strings survive the wire round trip', async t => {
+  const { ws } = await createHumanWorkspace(t)
+  const first = await ws.sendMessage({ channelId: 'main', text: 'root' })
+  const rootId = b4a.toString(first.eventId, 'hex')
+  await ws.sendMessage({
+    channelId: 'main',
+    text: 'reply',
+    replyTo: rootId,
+    threadId: rootId,
+    correlationId: 'job-42'
+  })
+  const messages = await ws.listMessages('main')
+  t.is(messages.length, 2)
+  t.is(messages[1].replyTo, rootId)
+  t.is(messages[1].threadId, rootId)
+  t.is(messages[1].correlationId, 'job-42')
+})
+
+test('removed member can be re-admitted (ADR 0003)', async t => {
+  const { human, ws: hws } = await createHumanWorkspace(t)
+  const { agent, aws } = await admitAgent(t, human, hws)
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to become writable' })
+
+  await hws.removeMember(agent.actor.identityPublicKey, { reason: 'rotating device' })
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return !aws.writable
+  }, { message: 'agent to lose write access' })
+
+  // same actor requests a fresh binding and is admitted again
+  const request = aws.requestBinding({ role: ROLE.WRITER })
+  await hws.addMember(request)
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to be re-admitted' })
+
+  const member = (await hws.listMembers()).find(m => m.identity === idHex(agent.actor))
+  t.ok(member.active)
+  t.is(member.role, ROLE.WRITER)
+  await aws.sendMessage({ channelId: 'main', text: 'back online' })
+  await sync(hws, aws)
+  const messages = await hws.listMessages('main')
+  t.is(messages.length, 1)
+  t.is(messages[0].text, 'back online')
+})
+
+test('a writer core is never rebound to another identity', async t => {
+  const { human, ws: hws } = await createHumanWorkspace(t)
+  const { aws } = await admitAgent(t, human, hws)
+
+  const thief = await createPeer(t)
+  replicate(t, human, thief)
+  const tws = await thief.joinWorkspace(hws.capability, {
+    displayName: 'thief',
+    actorKind: ACTOR_KIND.AGENT
+  })
+  // a candidate-signed binding claiming the existing agent's writer core
+  const binding = {
+    workspaceId: tws.key,
+    identityKey: thief.actor.identityPublicKey,
+    deviceKey: thief.actor.deviceKeyPair.publicKey,
+    writerKey: aws.writerKey,
+    role: ROLE.WRITER,
+    actorKind: ACTOR_KIND.AGENT,
+    displayName: 'thief'
+  }
+  const bindingProof = attestMemberBinding(binding, thief.actor)
+  await hws.addMember({ binding, bindingProof })
+  await hws.update()
+
+  const members = await hws.listMembers()
+  t.is(members.length, 2) // owner + original agent only
+  t.absent(members.find(m => m.identity === idHex(thief.actor)))
+})
+
+test('non-admin members cannot manage membership', async t => {
+  const { human, ws: hws } = await createHumanWorkspace(t)
+  const { aws } = await admitAgent(t, human, hws) // plain writer
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to become writable' })
+
+  const candidate = await createPeer(t)
+  replicate(t, human, candidate)
+  const cws = await candidate.joinWorkspace(hws.capability, {
+    displayName: 'candidate',
+    actorKind: ACTOR_KIND.AGENT
+  })
+  const request = cws.requestBinding({ role: ROLE.WRITER })
+  await t.exception(aws.addMember(request), /owner\/admin/i)
+  await t.exception(aws.removeMember(human.actor.identityPublicKey), /owner\/admin/i)
+  // the owner cannot be removed even by the owner
+  await t.exception(hws.removeMember(human.actor.identityPublicKey), /owner/i)
+})
+
+test('parseBootstrap: one grammar for every shell', async t => {
+  t.is(parseBootstrap(undefined), undefined)
+  t.is(parseBootstrap(''), undefined)
+  t.is(parseBootstrap('public'), undefined)
+  t.alike(parseBootstrap('127.0.0.1:49737, 10.0.0.2:4001'), ['127.0.0.1:49737', '10.0.0.2:4001'])
+  t.exception(() => parseBootstrap('nonsense'), /bootstrap/i)
+  t.exception(() => parseBootstrap('host:notaport'), /bootstrap/i)
+  t.exception(() => parseBootstrap('host:0'), /bootstrap/i)
 })

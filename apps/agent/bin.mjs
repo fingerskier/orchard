@@ -13,7 +13,8 @@ import {
   ACTOR_KIND,
   fingerprint,
   decodeInvite,
-  serializeBindingRequest
+  serializeBindingRequest,
+  parseBootstrap
 } from '@orchard/peer-core'
 
 const ROLES = { admin: ROLE.ADMIN, writer: ROLE.WRITER, reader: ROLE.READER }
@@ -32,9 +33,13 @@ if (!dir) {
   process.exit(1)
 }
 
-const bootstrap = values.bootstrap
-  ? values.bootstrap.split(',').map(s => s.trim()).filter(Boolean)
-  : undefined
+let bootstrap
+try {
+  bootstrap = parseBootstrap(values.bootstrap)
+} catch (err) {
+  console.error(`orchard-agent: ${err.message}`)
+  process.exit(1)
+}
 
 const emit = event => console.log(JSON.stringify(event))
 
@@ -80,6 +85,10 @@ class AgentShell {
       if (!this.wasWritable && this.ws.writable) {
         this.wasWritable = true
         emit({ event: 'writable', workspaceId: b4a.toString(this.ws.key, 'hex') })
+      } else if (this.wasWritable && !this.ws.writable) {
+        // authority loss (e.g. this member was removed) is pushed, not polled
+        this.wasWritable = false
+        emit({ event: 'writable-lost', workspaceId: b4a.toString(this.ws.key, 'hex') })
       }
       for (const [channelId, lastSeq] of this.followed) {
         const messages = await this.ws.listMessages(channelId)
@@ -105,15 +114,20 @@ class AgentShell {
   async handle (op) {
     switch (op.op) {
       case 'join': {
+        // validate the whole command before any side effect, so a failed
+        // join can be corrected and retried in the same process
         if (this.ws) throw new Error('workspace already open')
+        const role = ROLES[op.role ?? 'writer']
+        if (!role) throw new Error('role must be admin|writer|reader')
+        if (op.displayName !== undefined && typeof op.displayName !== 'string') {
+          throw new Error('displayName must be a string')
+        }
         const capability = decodeInvite(op.invite)
         const ws = await this.peer.joinWorkspace(capability, {
           displayName: op.displayName ?? 'agent',
           actorKind: ACTOR_KIND.AGENT
         })
         await this.attach(ws)
-        const role = ROLES[op.role ?? 'writer']
-        if (!role) throw new Error('role must be admin|writer|reader')
         const request = ws.requestBinding({ role })
         return [
           { event: 'joined', workspaceId: b4a.toString(ws.key, 'hex'), writable: ws.writable },
@@ -147,13 +161,20 @@ class AgentShell {
 
       case 'send': {
         const ws = this.requireWorkspace()
+        // replyTo/threadId/correlationId are opaque id strings on the wire —
+        // pass them through untouched
+        for (const field of ['replyTo', 'threadId', 'correlationId']) {
+          if (op[field] != null && typeof op[field] !== 'string') {
+            throw new Error(`${field} must be a string`)
+          }
+        }
         const event = await ws.sendMessage({
           channelId: op.channel ?? 'main',
           text: op.text,
           targets: op.targets ?? ['*'],
-          replyTo: op.replyTo ? b4a.from(op.replyTo, 'hex') : null,
-          threadId: op.threadId ? b4a.from(op.threadId, 'hex') : null,
-          correlationId: op.correlationId ? b4a.from(op.correlationId, 'hex') : null,
+          replyTo: op.replyTo ?? null,
+          threadId: op.threadId ?? null,
+          correlationId: op.correlationId ?? null,
           labels: op.labels ?? {}
         })
         return [{ event: 'sent', channel: op.channel ?? 'main', eventId: b4a.toString(event.eventId, 'hex') }]
@@ -187,6 +208,15 @@ class AgentShell {
       case 'members': {
         const ws = this.requireWorkspace()
         return [{ event: 'members', members: await ws.listMembers() }]
+      }
+
+      case 'remove': {
+        const ws = this.requireWorkspace()
+        if (typeof op.identity !== 'string' || !/^[0-9a-f]{64}$/.test(op.identity)) {
+          throw new Error('identity must be a 64-char hex identity key')
+        }
+        const event = await ws.removeMember(b4a.from(op.identity, 'hex'), { reason: op.reason ?? '' })
+        return [{ event: 'removed', identity: op.identity, eventId: b4a.toString(event.eventId, 'hex') }]
       }
 
       case 'close':

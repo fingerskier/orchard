@@ -36,7 +36,8 @@ export const LIMITS = {
   MAX_LABEL_VALUE_LENGTH: 256,
   MAX_ID_STRING_LENGTH: 64,
   MAX_PROOF_BYTES: 2048,
-  MAX_REASON_LENGTH: 256
+  MAX_REASON_LENGTH: 256,
+  MAX_TIMESTAMP_MS: 8640000000000000 // max valid JS Date; larger values are unrenderable
 }
 
 const CHANNEL_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -471,7 +472,8 @@ function validateEnvelope (event) {
   check(b4a.isBuffer(event.authorIdentity) && event.authorIdentity.byteLength === 32, 'invalid authorIdentity')
   check(b4a.isBuffer(event.authorDevice) && event.authorDevice.byteLength === 32, 'invalid authorDevice')
   check(b4a.isBuffer(event.writerKey) && event.writerKey.byteLength === 32, 'invalid writerKey')
-  check(Number.isSafeInteger(event.createdAtMs) && event.createdAtMs >= 0, 'invalid createdAtMs')
+  check(Number.isSafeInteger(event.createdAtMs) && event.createdAtMs >= 0 &&
+    event.createdAtMs <= LIMITS.MAX_TIMESTAMP_MS, 'invalid createdAtMs')
   check(b4a.isBuffer(event.payload), 'invalid payload')
 }
 

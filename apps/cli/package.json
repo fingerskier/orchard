@@ -6,11 +6,15 @@
     "orchard": "./bin.mjs"
   },
   "scripts": {
-    "test": "node test/e2e.test.js"
+    "test": "node test/e2e.test.js",
+    "test:net": "node test/e2e.test.js"
   },
   "dependencies": {
     "@orchard/peer-core": "*",
     "b4a": "1.8.1",
     "z32": "1.1.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }

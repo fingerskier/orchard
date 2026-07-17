@@ -23,7 +23,7 @@
 //                and print new messages until Ctrl-C.
 //
 // Exit codes: reader exits 0 on sync, 1 on timeout. owner runs until Ctrl-C.
-import { Peer, encodeInvite, decodeInvite, ACTOR_KIND } from '@orchard/peer-core'
+import { Peer, encodeInvite, decodeInvite, parseBootstrap, ACTOR_KIND } from '@orchard/peer-core'
 
 function parseArgs (argv) {
   const positional = []
@@ -48,7 +48,12 @@ if (!flags.bootstrap || flags.bootstrap === true) fail('--bootstrap <host:port,.
 if (role === 'reader' && (!flags.invite || flags.invite === true)) fail('reader requires --invite <code>')
 
 // "public" => undefined => Hyperswarm uses the public DHT. Otherwise a bootstrap list.
-const bootstrap = flags.bootstrap === 'public' ? undefined : String(flags.bootstrap).split(',')
+let bootstrap
+try {
+  bootstrap = parseBootstrap(String(flags.bootstrap))
+} catch (err) {
+  fail(err.message)
+}
 const channel = typeof flags.channel === 'string' ? flags.channel : 'main'
 
 function wireConnectionLog (peer) {

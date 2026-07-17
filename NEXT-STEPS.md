@@ -85,9 +85,10 @@ acknowledgment levels and subscription guarantees (Step 6), #10 daemon vs
 shared profile (Step 2's H1 fix picks the interim answer; a daemon design may
 revisit it).
 
-### Step 2 — Quick-win defect batch (independent of Step 1, start immediately)
+### Step 2 — Quick-win defect batch — **DONE 2026-07-17**
 
-All confirmed, all small, all in currently advertised workflows:
+All fixed with tests (unit suite: 33 tests green; the H2 case is additionally
+asserted in the network e2e, which requires a network-capable runner):
 
 | Fix | Finding | Where |
 | --- | --- | --- |
@@ -100,20 +101,17 @@ All confirmed, all small, all in currently advertised workflows:
 | Either document one-process-per-profile as a hard constraint (and fail with a friendly error on lock conflict) or defer to the daemon design — don't leave the README advertising a workflow that crashes | H1 | `apps/cli/bin.mjs`, `README.md` |
 | Allow `member.add` to replace an **inactive** member record (re-admission after device loss per ADR 0003), with adversarial tests; active records stay immutable | ADR 0003 | `packages/peer-core/src/workspace.js` |
 
-### Step 3 — CI, engines, and honest status (independent, start immediately)
+### Step 3 — CI, engines, and honest status — **DONE 2026-07-17**
 
-- Add `engines` to every package; add a GitHub Actions workflow running clean
-  install + full suite on the supported matrix (FINDINGS M6). **Caveat from this
-  review:** expect the swarm suites to be environment-sensitive; if hosted
-  runners reproduce the handshake stall, split the suite into
-  `test:unit` (kernel/protocol — must always pass) and `test:net` (swarm/e2e —
-  required on qualified runners), rather than letting the whole suite flake.
-- Add a patch-disposition note for `hyperdht@6.33.0` (upstream issue link,
-  rebase check) per FINDINGS M7.
-- Replace the README "milestones 0–3" status line with the deliverable-matrix
-  wording from FINDINGS R1 ("headless two-peer vertical prototype; M1–M3
-  partial, M2 confidentiality blocked"). Cheap, prevents downstream
-  overcommitment.
+- `engines: node >=20` in every package (ADR 0005); test suite split into
+  `test:unit` (kernel/protocol, always required) and `test:net` (swarm/e2e,
+  environment-qualified); `.github/workflows/ci.yml` runs unit on
+  linux/macos/windows × node 20/22 and net non-blocking on linux/macos —
+  **promote the net job to required once hosted runners prove green**.
+- Patch disposition recorded in `docs/hyperdht-patch.md` (FINDINGS M7);
+  upstream issue still TODO there.
+- README status line replaced with the honest prototype label (R1); the
+  broken concurrent `serve` workflow removed from the quickstart (H1).
 
 ### Step 4 — Freeze the wire contract (after Step 1)
 

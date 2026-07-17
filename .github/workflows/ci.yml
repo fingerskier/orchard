@@ -1,0 +1,46 @@
+# Two tiers (see NEXT-STEPS.md Step 3):
+#   unit — protocol + deterministic kernel; must pass everywhere, always required.
+#   net  — hyperswarm/hyperdht suites; they need a network stack shaped like a
+#          real machine and are known to stall in some containers/sandboxes.
+#          Non-blocking until hosted runners are proven to pass them
+#          consistently; promote to a required job once green.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # postinstall applies patches/hyperdht+6.33.0.patch and fails loudly if
+      # dependency resolution drifts — that failure is a signal, not noise
+      # (see docs/hyperdht-patch.md)
+      - run: npm ci
+      - run: npm run test:unit
+
+  net:
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run test:net

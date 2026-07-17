@@ -251,3 +251,47 @@ test('encodeMemberBinding is canonical', async t => {
   }
   t.alike(encodeMemberBinding(binding), encodeMemberBinding({ ...binding }))
 })
+
+test('timestamp outside the valid Date range fails closed', async t => {
+  const actor = await makeActor()
+  const workspaceId = makeWorkspaceId()
+  const payload = {
+    channelId: 'main',
+    kind: 'text',
+    mediaType: 'text/markdown',
+    text: 'when?',
+    targets: ['*'],
+    replyTo: null,
+    threadId: null,
+    correlationId: null,
+    labels: {}
+  }
+  // MAX_TIMESTAMP_MS is the largest renderable Date; the boundary passes
+  const atMax = buildEvent({
+    workspaceId,
+    type: EVENT.MESSAGE_ADD,
+    writerKey: crypto.randomBytes(32),
+    payload,
+    actor,
+    createdAtMs: LIMITS.MAX_TIMESTAMP_MS
+  })
+  t.ok(decodeEvent(encodeEvent(atMax)))
+  t.ok(new Date(atMax.createdAtMs).toISOString())
+  // anything beyond it is rejected before the event can escape or apply
+  t.exception(() => buildEvent({
+    workspaceId,
+    type: EVENT.MESSAGE_ADD,
+    writerKey: crypto.randomBytes(32),
+    payload,
+    actor,
+    createdAtMs: LIMITS.MAX_TIMESTAMP_MS + 1
+  }), /createdAtMs/)
+  t.exception(() => buildEvent({
+    workspaceId,
+    type: EVENT.MESSAGE_ADD,
+    writerKey: crypto.randomBytes(32),
+    payload,
+    actor,
+    createdAtMs: Number.MAX_SAFE_INTEGER
+  }), /createdAtMs/)
+})
