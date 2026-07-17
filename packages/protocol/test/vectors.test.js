@@ -12,6 +12,7 @@ import test from 'brittle'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import b4a from 'b4a'
+import c from 'compact-encoding'
 import {
   createActor,
   decodeEvent,
@@ -63,6 +64,14 @@ test('golden vectors: actor derivation matches pinned keys', async t => {
 })
 
 test('golden vectors: attested events decode, verify, and match the deterministic bytes', async t => {
+  // the only attested event allowed to lack a deterministic twin is
+  // member.add — anything else skipping the byte cross-checks is a coverage
+  // hole, not a feature
+  const unpinned = stored.attested.events
+    .filter(e => !stored.deterministic.events.some(d => d.name === e.name))
+    .map(e => e.name)
+  t.alike(unpinned, ['member.add'], 'exactly member.add is attested-only')
+
   for (const vec of stored.attested.events) {
     const event = decodeEvent(b4a.from(vec.encodedHex, 'hex'))
     t.ok(verifyEvent(event), `${vec.name}: proof verifies`)
@@ -80,14 +89,25 @@ test('golden vectors: attested events decode, verify, and match the deterministi
     t.alike(decodePayload(event.type, event.payload), deserializePayload(det.payload),
       `${vec.name}: decoded payload`)
   }
-  // member.add: its payload's embedded binding fields must match the pinned binding
+  // member.add: every decoded field must match the pinned binding, and the
+  // proof-free payload prefix must match the pinned bytes — a codec field
+  // swap cannot pass silently
   const memberAdd = stored.attested.events.find(e => e.name === 'member.add')
   const event = decodeEvent(b4a.from(memberAdd.encodedHex, 'hex'))
   const payload = decodePayload(event.type, event.payload)
   const binding = storedBinding()
   t.is(hex(payload.identityKey), hex(binding.identityKey), 'member.add: identity')
+  t.is(hex(payload.deviceKey), hex(binding.deviceKey), 'member.add: device')
+  t.is(hex(payload.writerKey), hex(binding.writerKey), 'member.add: writer')
+  t.is(payload.role, binding.role, 'member.add: role')
+  t.is(payload.actorKind, binding.actorKind, 'member.add: actorKind')
+  t.is(payload.displayName, binding.displayName, 'member.add: displayName')
   t.is(hex(payload.bindingNonce), hex(binding.nonce), 'member.add: nonce')
   t.is(payload.bindingIssuedAtMs, binding.issuedAtMs, 'member.add: issuedAtMs')
+  const prefixLen = event.payload.byteLength - payload.bindingProof.byteLength -
+    c.encode(c.uint, payload.bindingProof.byteLength).byteLength
+  t.is(hex(event.payload.subarray(0, prefixLen)), stored.deterministic.memberAddPrefixHex,
+    'member.add: proof-free payload prefix bytes are pinned')
   t.ok(verifyMemberBinding({
     ...binding,
     nonce: payload.bindingNonce,
@@ -107,9 +127,14 @@ test('golden vectors: member binding bytes are pinned and proofs verify only in-
 
 test('golden vectors: every rejection vector still fails as specified', async t => {
   for (const vec of stored.attested.bad) {
-    const encoded = vec.fill
-      ? b4a.alloc(vec.fill.length, parseInt(vec.fill.byte, 16))
-      : b4a.from(vec.encodedHex, 'hex')
+    let encoded
+    if (vec.pad) {
+      const base = b4a.from(
+        stored.attested.events.find(e => e.name === vec.pad.base).encodedHex, 'hex')
+      encoded = b4a.concat([base, b4a.alloc(vec.pad.length - base.byteLength)])
+    } else {
+      encoded = b4a.from(vec.encodedHex, 'hex')
+    }
     if (vec.expect === 'decode-error') {
       t.exception(() => decodeEvent(encoded), ProtocolError, `${vec.name}: decode fails closed`)
     } else if (vec.expect === 'verify-null') {

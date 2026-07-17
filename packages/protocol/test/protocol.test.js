@@ -383,3 +383,11 @@ test('binding nonce and issuedAtMs are validated', async t => {
   const b2 = { ...b1, nonce: createBindingNonce() }
   t.unlike(encodeMemberBinding(b1), encodeMemberBinding(b2))
 })
+
+test('trailing bytes are rejected on decode (full consumption)', async t => {
+  const actor = await makeActor()
+  const event = makeMessageEvent(actor, makeWorkspaceId())
+  const encoded = encodeEvent(event)
+  t.exception(() => decodeEvent(b4a.concat([encoded, b4a.from([0x42])])), /trailing/i)
+  t.exception(() => decodePayload(EVENT.MESSAGE_ADD, b4a.concat([event.payload, b4a.from([0x42])])), /trailing/i)
+})

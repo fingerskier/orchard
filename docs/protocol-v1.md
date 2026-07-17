@@ -72,7 +72,10 @@ An encoded event is the **unsigned envelope** followed by the **proof**:
 | 10 | `proof` | buffer | 1 … 2048 bytes, keet-identity-key attestation (§4) |
 
 Total encoded size MUST be ≤ 65 536 bytes (checked on encode and decode).
-Decoders MUST validate every constraint above and fail closed.
+Decoders MUST validate every constraint above and fail closed, and MUST
+reject input with trailing bytes after the proof — an encoded event is
+consumed exactly. The same full-consumption rule applies to every payload
+(§5) when decoded from its envelope `payload` buffer.
 
 ## 4. Signatures and domains
 

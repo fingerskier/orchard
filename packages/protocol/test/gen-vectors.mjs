@@ -110,9 +110,30 @@ function fixtures ({ A, B }) {
         // deliberately given out of order: canonical form sorts by key
         labels: { priority: 'normal', kind: 'diagnostic' }
       }
+    },
+    {
+      // exercises the other half of the message grammar: system kind, null
+      // optional ids ('' on the wire), empty labels, single identity target
+      name: 'message.add-system',
+      type: EVENT.MESSAGE_ADD,
+      actor: 'A',
+      writerKey: writerA,
+      eventId: fill(16, 0x57),
+      payload: {
+        channelId: 'main',
+        kind: 'system',
+        mediaType: 'text/plain',
+        text: 'workspace policy updated',
+        targets: [hex(B.identityPublicKey)],
+        replyTo: null,
+        threadId: null,
+        correlationId: null,
+        labels: {}
+      }
     }
     // member.add is attested-only: its payload embeds a bindingProof, which
-    // is not byte-deterministic (see header)
+    // is not byte-deterministic (see header) — but its proof-free payload
+    // prefix IS pinned in the deterministic section
   ]
 
   return { workspaceId, writerA, writerB, binding, defs }
@@ -122,6 +143,25 @@ function fixtures ({ A, B }) {
 export async function buildDeterministic () {
   const acts = await actors()
   const { workspaceId, binding, defs } = fixtures(acts)
+
+  // member.add cannot be pinned whole (its payload embeds a non-canonical
+  // proof), but everything BEFORE the proof is deterministic — pin it, so a
+  // codec field swap in memberAddPayload cannot pass silently
+  const dummyProof = fill(4, 0x01)
+  const maPayload = encodePayload(EVENT.MEMBER_ADD, {
+    identityKey: binding.identityKey,
+    deviceKey: binding.deviceKey,
+    writerKey: binding.writerKey,
+    role: binding.role,
+    actorKind: binding.actorKind,
+    displayName: binding.displayName,
+    bindingNonce: binding.nonce,
+    bindingIssuedAtMs: binding.issuedAtMs,
+    bindingProof: dummyProof
+  })
+  const memberAddPrefix = maPayload.subarray(0,
+    maPayload.byteLength - dummyProof.byteLength -
+    c.encode(c.uint, dummyProof.byteLength).byteLength)
 
   const events = defs.map(d => {
     const unsigned = {
@@ -184,6 +224,7 @@ export async function buildDeterministic () {
       writerKey: hex(binding.writerKey),
       bindingHex: hex(encodeMemberBinding(binding))
     },
+    memberAddPrefixHex: hex(memberAddPrefix),
     events
   }
 }
@@ -286,10 +327,24 @@ export async function buildAttested () {
       encoded: mutate(message.encoded, buf => { buf[1 + 32 + 16] = 10 })
     },
     {
+      // a VALID event zero-padded past the limit, so the size bound is the
+      // only rejection reason a spec-conforming decoder needs
       name: 'oversized-event',
       expect: 'decode-error',
-      fill: { byte: 'aa', length: LIMITS.MAX_EVENT_BYTES + 1 }
+      pad: { base: 'message.add', length: LIMITS.MAX_EVENT_BYTES + 1 }
     },
+    {
+      name: 'trailing-garbage',
+      expect: 'decode-error',
+      encoded: b4a.concat([message.encoded, b4a.from([0x42])])
+    },
+    // retired/reserved tags must each fail decode, not just an arbitrary
+    // unassigned one (type byte sits at offset 1+32+16)
+    ...[6, 7, 8, 9].map(tag => ({
+      name: `reserved-tag-${tag}`,
+      expect: 'decode-error',
+      encoded: mutate(message.encoded, buf => { buf[1 + 32 + 16] = tag })
+    })),
     {
       name: 'undomained-event-proof',
       expect: 'verify-null',
@@ -391,15 +446,52 @@ export async function buildAttested () {
     }
   ]
 
+  // the frozen grammar checks (ADR 0006), pinned from raw hostile bytes so a
+  // loosened decode-side validator fails these vectors even if the shared
+  // encode-side validator still trips in unit tests
+  const enc = (codec, v) => b4a.from(c.encode(codec, v))
+  const rawMsg = ({
+    channelId = 'main', kind = 1, mediaType = 'text/plain', text = 'x',
+    targets = ['*'], replyTo = '', threadId = '', correlationId = '', labels = []
+  } = {}) => b4a.concat([
+    enc(c.string, channelId),
+    enc(c.uint, kind),
+    enc(c.string, mediaType),
+    enc(c.string, text),
+    enc(c.uint, targets.length), ...targets.map(t => enc(c.string, t)),
+    enc(c.string, replyTo),
+    enc(c.string, threadId),
+    enc(c.string, correlationId),
+    enc(c.uint, labels.length), ...labels.flatMap(([k, v]) => [enc(c.string, k), enc(c.string, v)])
+  ])
+
+  const validGenesis = encodePayload(EVENT.WORKSPACE_GENESIS, {
+    schemaVersion: 1, workspaceName: 'lab', displayName: 'Matt', actorKind: ACTOR_KIND.HUMAN
+  })
+
+  badPayloads.push(
+    { name: 'invalid-target-form', type: EVENT.MESSAGE_ADD, payload: rawMsg({ targets: ['agent:def456'] }) },
+    { name: 'empty-targets', type: EVENT.MESSAGE_ADD, payload: rawMsg({ targets: [] }) },
+    { name: 'too-many-targets', type: EVENT.MESSAGE_ADD, payload: rawMsg({ targets: Array(LIMITS.MAX_TARGETS + 1).fill('*') }) },
+    { name: 'bad-reply-to', type: EVENT.MESSAGE_ADD, payload: rawMsg({ replyTo: 'm1' }) },
+    { name: 'control-char-correlation-id', type: EVENT.MESSAGE_ADD, payload: rawMsg({ correlationId: 'bad' + String.fromCharCode(7) + 'bell' }) },
+    { name: 'bad-channel-id', type: EVENT.MESSAGE_ADD, payload: rawMsg({ channelId: 'Bad Name!' }) },
+    { name: 'unknown-kind-code', type: EVENT.MESSAGE_ADD, payload: rawMsg({ kind: 3 }) },
+    { name: 'payload-trailing-garbage', type: EVENT.MESSAGE_ADD, payload: b4a.concat([rawMsg(), b4a.from([0x42])]) },
+    // schemaVersion is the first payload byte (uint 1): patch it to 2
+    { name: 'genesis-schema-version-2', type: EVENT.WORKSPACE_GENESIS, payload: mutate(validGenesis, buf => { buf[0] = 2 }) }
+  )
+
   return {
     memberBinding: {
       proofHex: hex(bindingProof),
       undomainedProofHex: hex(undomainedBindingProof)
     },
     events: events.map(({ def, encoded }) => ({ name: def.name, encodedHex: hex(encoded) })),
-    bad: bad.map(v => v.fill
-      ? { name: v.name, expect: v.expect, fill: v.fill }
-      : { name: v.name, expect: v.expect, encodedHex: hex(v.encoded) }),
+    bad: bad.map(v => {
+      if (v.pad) return { name: v.name, expect: v.expect, pad: v.pad }
+      return { name: v.name, expect: v.expect, encodedHex: hex(v.encoded) }
+    }),
     badPayloads: badPayloads.map(v => ({ name: v.name, type: v.type, payloadHex: hex(v.payload) }))
   }
 }

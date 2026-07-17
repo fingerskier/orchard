@@ -489,12 +489,18 @@ function encodeWith (codec, value) {
 
 function decodeWith (codec, buffer) {
   check(b4a.isBuffer(buffer), 'expected buffer')
+  const state = c.state(0, buffer.byteLength, buffer)
+  let value
   try {
-    return c.decode(codec, buffer)
+    value = codec.decode(state)
   } catch (err) {
     if (err instanceof ProtocolError) throw err
     bail(`decode failed: ${err.message}`)
   }
+  // full consumption: exactly one byte string per value — trailing bytes
+  // would let infinitely many encodings decode to the same accepted value
+  check(state.start === state.end, 'trailing bytes after encoded value')
+  return value
 }
 
 export function encodeUnsignedEvent (event) {
