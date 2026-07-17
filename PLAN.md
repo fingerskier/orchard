@@ -237,6 +237,13 @@ This prevents a valid member from relabeling another writer's data as its own.
 
 ## 8. Invitations and admission
 
+> **Superseded in part by [ADR 0001](docs/decisions/0001-reads-are-bearer-capability.md)
+> (2026-07-17):** read access is a bearer capability and approval gates writes
+> only. The capability-disclosure-after-approval step in §8.2, the
+> request-only invite framing in §8.4, and the `invite.create`/`invite.revoke`
+> event types in §10.2 are no longer part of v1. Blind pairing remains an
+> optional later UX improvement, not a security gate.
+
 Use `blind-pairing` for the bootstrap exchange, then commit membership through the replicated log.
 
 ### 8.1 Invite properties

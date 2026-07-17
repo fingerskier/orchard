@@ -12,8 +12,8 @@ export const EVENT = {
   MEMBER_ADD: 3,
   MEMBER_REMOVE: 4,
   MESSAGE_ADD: 5,
-  INVITE_CREATE: 6,
-  INVITE_REVOKE: 7,
+  // 6-7 reserved: invite.create/invite.revoke were dropped when reads became
+  // a bearer capability (docs/decisions/0001). Never reuse these tags.
   PROFILE_SET: 8
 }
 

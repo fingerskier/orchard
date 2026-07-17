@@ -34,6 +34,12 @@
 
 **FINDINGS C1 / decision queue #1: does approval gate reads, or only writes?**
 
+> **RESOLVED 2026-07-17: writes only** — option 1 below, recorded in
+> [ADR 0001](docs/decisions/0001-reads-are-bearer-capability.md). The invite
+> is a bearer read capability by design; rotation becomes the only read
+> revocation, which makes decision queue #5 (is rotation required for launch?)
+> the next load-bearing decision.
+
 Today the invite *is* the read capability (`packages/peer-core/src/wire.js:8-13`).
 Every downstream contract — invite payloads, `member.add` shape, blind-pairing
 adoption, rotation requirements, what the README may claim — changes depending on
@@ -63,10 +69,12 @@ pure decisions, not code.
 
 ### Step 1 — Decision records (no code)
 
-Write short ADRs for decision-queue items **1, 3, 6** (read gating, identity
-cardinality, local API shape), plus **#9** (release runtime: Node vs Bare/Pear —
-this decides what CI must run on). Commit them under `docs/decisions/`.
-Everything below assumes these exist.
+Write short ADRs for the remaining decision-queue items: **#3** (identity
+cardinality), **#6** (local API shape), **#9** (release runtime: Node vs
+Bare/Pear — this decides what CI must run on), and — newly load-bearing after
+ADR 0001 — **#5** (is workspace rotation required for launch?). Commit them
+under `docs/decisions/`. ~~#1 read gating~~ is resolved: writes only
+(ADR 0001).
 
 ### Step 2 — Quick-win defect batch (independent of Step 1, start immediately)
 
@@ -103,16 +111,21 @@ FINDINGS C3 + C2: publish the normative byte-level spec (tag registry, field
 order, signature domain, rejection rules, genesis invariants), check in golden
 encode/decode/sign/verify vectors, and define version/unknown-event behavior
 (quarantine + upgrade interrupt instead of silent skip in
-`packages/peer-core/src/workspace.js:31-36`). Remove or implement the
-placeholder `INVITE_*`/`PROFILE_SET` constants (H11). This is the last moment
-these bytes are cheap to change.
+`packages/peer-core/src/workspace.js:31-36`). The `INVITE_*` constants are
+already removed (ADR 0001; tags 6-7 reserved) — `PROFILE_SET` remains the last
+H11 placeholder to implement or drop. This is the last moment these bytes are
+cheap to change.
 
-### Step 5 — Admission per the Step-1 decision (C1) and crash-safe secrets (C5)
+### Step 5 — Bearer-model hardening (C1 as resolved) and crash-safe secrets (C5)
 
-Whichever way #1 went, implement it with the negative tests the review demands
-(unapproved/rejected/reused/revoked invite cases). In the same milestone: atomic
-metadata writes (temp file + rename), restrictive file modes, and a keystore
-abstraction boundary — even if the vault backend comes later.
+With ADR 0001 in force, the admission work shrinks to: tests per the ADR's
+consequence #5 (non-holder cannot decrypt/replicate; holder without an
+admitted writer cannot produce accepted events; removed member's later events
+rejected), secure invite input (FINDINGS M10 — the invite is now permanently
+password-equivalent, so it must stop appearing in argv), and the rotation
+decision (#5). In the same milestone: atomic metadata writes (temp file +
+rename), restrictive file modes, and a keystore abstraction boundary — even if
+the vault backend comes later.
 
 ### Step 6 — Delivery semantics (C4) and multi-writer convergence (H8)
 

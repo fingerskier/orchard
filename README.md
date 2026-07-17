@@ -82,11 +82,16 @@ Unsolicited events: `ready`, `writable`, `message` (followed channels), `error`.
 - Admission is consent-based both ways: the candidate signs a workspace-scoped
   binding (identity/device/writer/role); an admin verifies fingerprints out-of-band
   and appends it. The kernel re-verifies the binding on every peer.
-- History is encrypted at rest and in replication; the invite code carries the read
-  capability. Treat it like a password.
+- Read access is a bearer capability, by design
+  ([ADR 0001](docs/decisions/0001-reads-are-bearer-capability.md)): the invite code
+  IS the workspace read key. Anyone holding it can replicate and decrypt all
+  history, past and future — admission approval gates *writes only*. Treat the
+  invite like a password; removing a member revokes their future writes, never
+  their reads. The only future-read revocation is workspace rotation, which does
+  not exist yet.
 - MVP caveats (before any real deployment): identity mnemonic + workspace keys sit
-  in plaintext JSON under `--dir` (PLAN 7.2 wants an OS keyvault); invites should move
-  to blind-pairing (PLAN 9); no key rotation yet.
+  in plaintext JSON under `--dir` (PLAN 7.2 wants an OS keyvault); no key rotation
+  yet, so a leaked read capability cannot be revoked.
 
 ## Tests
 
