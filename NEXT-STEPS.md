@@ -67,14 +67,23 @@ pure decisions, not code.
 
 ## Ordered plan
 
-### Step 1 — Decision records (no code)
+### Step 1 — Decision records (no code) — **DONE 2026-07-17**
 
-Write short ADRs for the remaining decision-queue items: **#3** (identity
-cardinality), **#6** (local API shape), **#9** (release runtime: Node vs
-Bare/Pear — this decides what CI must run on), and — newly load-bearing after
-ADR 0001 — **#5** (is workspace rotation required for launch?). Commit them
-under `docs/decisions/`. ~~#1 read gating~~ is resolved: writes only
-(ADR 0001).
+All gating decisions are recorded under `docs/decisions/`:
+
+| # | Decision | ADR |
+| --- | --- | --- |
+| 1 | Approval gates writes only; reads are a bearer capability | [0001](docs/decisions/0001-reads-are-bearer-capability.md) |
+| 5 | Read revocation is not retrofittable; rotation deferred past v1 with a reserved event tag; required before real private data | [0002](docs/decisions/0002-rotation-is-the-only-read-revocation.md) |
+| 3 (+v1 slice of 4) | Identities are actor-wide; one active binding per identity per workspace; re-admission after removal must work | [0003](docs/decisions/0003-identity-is-actor-wide.md) |
+| 6 | The shipped JSONL `{op}` model is the authoritative local API, to be versioned with a `hello` handshake | [0004](docs/decisions/0004-jsonl-op-model-is-the-local-api.md) |
+| 9 | Node ≥ 20 LTS is the v1 runtime; Bare/Pear deferred to the desktop milestone | [0005](docs/decisions/0005-node-lts-is-the-v1-runtime.md) |
+
+Still open from the decision queue (owned by later steps): #2 exact byte-level
+freeze (Step 4 *is* that decision), #7 identifier grammars (Step 4), #8
+acknowledgment levels and subscription guarantees (Step 6), #10 daemon vs
+shared profile (Step 2's H1 fix picks the interim answer; a daemon design may
+revisit it).
 
 ### Step 2 — Quick-win defect batch (independent of Step 1, start immediately)
 
@@ -89,6 +98,7 @@ All confirmed, all small, all in currently advertised workflows:
 | Verify `admit`/`addMember` materialized in the view before reporting success | H12 | `apps/cli/bin.mjs`, `packages/peer-core/src/workspace.js` |
 | Bound accepted timestamps to the valid `Date` range; sanitize control characters in terminal output | H13 | `packages/protocol/index.js`, `apps/cli/bin.mjs` |
 | Either document one-process-per-profile as a hard constraint (and fail with a friendly error on lock conflict) or defer to the daemon design — don't leave the README advertising a workflow that crashes | H1 | `apps/cli/bin.mjs`, `README.md` |
+| Allow `member.add` to replace an **inactive** member record (re-admission after device loss per ADR 0003), with adversarial tests; active records stay immutable | ADR 0003 | `packages/peer-core/src/workspace.js` |
 
 ### Step 3 — CI, engines, and honest status (independent, start immediately)
 
