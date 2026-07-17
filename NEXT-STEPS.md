@@ -106,8 +106,10 @@ asserted in the network e2e, which requires a network-capable runner):
 - `engines: node >=20` in every package (ADR 0005); test suite split into
   `test:unit` (kernel/protocol, always required) and `test:net` (swarm/e2e,
   environment-qualified); `.github/workflows/ci.yml` runs unit on
-  linux/macos/windows × node 20/22 and net non-blocking on linux/macos —
-  **promote the net job to required once hosted runners prove green**.
+  linux/macos/windows × node 20/22 and net on linux/macos. The net job was
+  promoted to **required** after hosted runners passed it in both of the
+  first two CI runs (2026-07-17) — the earlier stall was specific to
+  loopback-only sandboxes.
 - Patch disposition recorded in `docs/hyperdht-patch.md` (FINDINGS M7);
   upstream issue still TODO there.
 - README status line replaced with the honest prototype label (R1); the

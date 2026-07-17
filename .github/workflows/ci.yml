@@ -1,9 +1,9 @@
 # Two tiers (see NEXT-STEPS.md Step 3):
 #   unit — protocol + deterministic kernel; must pass everywhere, always required.
 #   net  — hyperswarm/hyperdht suites; they need a network stack shaped like a
-#          real machine and are known to stall in some containers/sandboxes.
-#          Non-blocking until hosted runners are proven to pass them
-#          consistently; promote to a required job once green.
+#          real machine (they stall in some containers/sandboxes, where only
+#          the unit tier is runnable). Required on hosted runners: proven
+#          green on ubuntu + macos (runs #1-#2, 2026-07-17).
 name: CI
 
 on:
@@ -31,7 +31,6 @@ jobs:
       - run: npm run test:unit
 
   net:
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
