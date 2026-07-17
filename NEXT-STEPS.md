@@ -113,16 +113,26 @@ asserted in the network e2e, which requires a network-capable runner):
 - README status line replaced with the honest prototype label (R1); the
   broken concurrent `serve` workflow removed from the quickstart (H1).
 
-### Step 4 — Freeze the wire contract (after Step 1)
+### Step 4 — Freeze the wire contract — **DONE 2026-07-17**
 
-FINDINGS C3 + C2: publish the normative byte-level spec (tag registry, field
-order, signature domain, rejection rules, genesis invariants), check in golden
-encode/decode/sign/verify vectors, and define version/unknown-event behavior
-(quarantine + upgrade interrupt instead of silent skip in
-`packages/peer-core/src/workspace.js:31-36`). The `INVITE_*` constants are
-already removed (ADR 0001; tags 6-7 reserved) — `PROFILE_SET` remains the last
-H11 placeholder to implement or drop. This is the last moment these bytes are
-cheap to change.
+The v1 wire format is frozen (ADR 0006 + [docs/protocol-v1.md](docs/protocol-v1.md)):
+
+- pre-freeze breaking changes landed: domain-separated signatures
+  (event vs member binding), single-use binding nonces (re-admission needs
+  fresh candidate consent), identifier grammars (#7), `schemaVersion === 1`,
+  genesis accepted only from the bootstrap core, `system` kind reserved for
+  owner/admin, `PROFILE_SET` retired, tag 9 reserved for `workspace.rotate`,
+  delegation deferred wholly (M8);
+- the normative byte-level spec covers primitives, envelope, payloads,
+  signature domains, the tag registry, kernel acceptance rules, and the
+  membership transition table (H6 baseline);
+- golden vectors are checked in and run in the unit suite: a byte-compared
+  deterministic section plus a verify-only attested section (keet proofs
+  embed signer-local state and are not canonical — discovered here, spec §4);
+- from this commit, changing encoded bytes or acceptance rules requires a
+  protocol version bump and an ADR. Unknown-event *quarantine/health
+  signaling* (the diagnostics half of C2) remains open — folded into Step 6's
+  status work.
 
 ### Step 5 — Bearer-model hardening (C1 as resolved) and crash-safe secrets (C5)
 

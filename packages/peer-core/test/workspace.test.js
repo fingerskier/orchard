@@ -1,8 +1,8 @@
 import test from 'brittle'
 import b4a from 'b4a'
 import crypto from 'hypercore-crypto'
-import { EVENT, ROLE, ACTOR_KIND, buildEvent, encodeEvent, fingerprint, attestMemberBinding } from '@orchard/protocol'
-import { parseBootstrap } from '@orchard/peer-core'
+import { EVENT, ROLE, ACTOR_KIND, buildEvent, encodeEvent, fingerprint, attestMemberBinding, createBindingNonce } from '@orchard/protocol'
+import { parseBootstrap, serializeBindingRequest, parseBindingRequest } from '@orchard/peer-core'
 import { createPeer, tmpDir, replicate, sync, until } from '@orchard/testkit'
 
 const idHex = actor => b4a.toString(actor.identityPublicKey, 'hex')
@@ -43,7 +43,7 @@ async function admitAgent (t, human, hws, { role = ROLE.WRITER, displayName = 'b
   // out-of-band step: human checks the device fingerprint before admitting
   t.is(fingerprint(request.binding.deviceKey), fingerprint(agent.actor.deviceKeyPair.publicKey))
   await hws.addMember(request)
-  return { agent, aws }
+  return { agent, aws, request }
 }
 
 test('workspace genesis: workspace record, owner member, main channel', async t => {
@@ -321,7 +321,9 @@ test('a writer core is never rebound to another identity', async t => {
     writerKey: aws.writerKey,
     role: ROLE.WRITER,
     actorKind: ACTOR_KIND.AGENT,
-    displayName: 'thief'
+    displayName: 'thief',
+    nonce: createBindingNonce(),
+    issuedAtMs: Date.now()
   }
   const bindingProof = attestMemberBinding(binding, thief.actor)
   await hws.addMember({ binding, bindingProof })
@@ -362,4 +364,109 @@ test('parseBootstrap: one grammar for every shell', async t => {
   t.exception(() => parseBootstrap('nonsense'), /bootstrap/i)
   t.exception(() => parseBootstrap('host:notaport'), /bootstrap/i)
   t.exception(() => parseBootstrap('host:0'), /bootstrap/i)
+})
+
+test('a consumed binding request cannot be replayed for re-admission', async t => {
+  const { human, ws: hws } = await createHumanWorkspace(t)
+  const { agent, aws, request } = await admitAgent(t, human, hws)
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to become writable' })
+
+  await hws.removeMember(agent.actor.identityPublicKey, { reason: 'compromised' })
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return !aws.writable
+  }, { message: 'agent to lose write access' })
+
+  // replaying the original captured request: appended, but the kernel refuses
+  // the consumed nonce, so the member stays removed
+  await hws.addMember(request)
+  await hws.update()
+  const replayed = (await hws.listMembers()).find(m => m.identity === idHex(agent.actor))
+  t.absent(replayed.active, 'replayed binding must not re-admit')
+
+  // a fresh request (new nonce, fresh candidate consent) does re-admit
+  const fresh = aws.requestBinding({ role: ROLE.WRITER })
+  await hws.addMember(fresh)
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to be re-admitted with fresh consent' })
+  t.ok(aws.writable)
+})
+
+test('system-kind messages are reserved for owner/admin', async t => {
+  const { human, ws: hws } = await createHumanWorkspace(t)
+  const { aws } = await admitAgent(t, human, hws)
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to become writable' })
+
+  // plain writer's system message is dropped by the kernel
+  await aws.sendMessage({ channelId: 'main', text: 'fake notice', kind: 'system' })
+  // owner's system message is applied
+  await hws.sendMessage({ channelId: 'main', text: 'real notice', kind: 'system' })
+  await sync(hws, aws)
+
+  for (const side of [hws, aws]) {
+    const messages = await side.listMessages('main')
+    t.is(messages.length, 1)
+    t.is(messages[0].text, 'real notice')
+    t.is(messages[0].kind, 'system')
+  }
+})
+
+test('genesis is only accepted from the bootstrap core', async t => {
+  const { human, ws: hws } = await createHumanWorkspace(t)
+  const { agent, aws } = await admitAgent(t, human, hws)
+  await until(async () => {
+    await hws.update()
+    await aws.update()
+    return aws.writable
+  }, { message: 'agent to become writable' })
+
+  // an admitted writer appends a forged genesis from its own core
+  const forged = buildEvent({
+    workspaceId: aws.key,
+    type: EVENT.WORKSPACE_GENESIS,
+    writerKey: aws.writerKey,
+    payload: {
+      schemaVersion: 1,
+      workspaceName: 'hijacked',
+      displayName: 'evil',
+      actorKind: ACTOR_KIND.AGENT
+    },
+    actor: agent.actor
+  })
+  await aws.base.append(encodeEvent(forged))
+  await sync(hws, aws)
+
+  for (const side of [hws, aws]) {
+    const info = await side.info()
+    t.is(info.name, 'orchard-lab', 'workspace record must be unchanged')
+    t.is(info.owner, idHex(human.actor))
+  }
+})
+
+test('binding request v2 JSON transport round trip', async t => {
+  const { ws } = await createHumanWorkspace(t)
+  const request = ws.requestBinding({ role: ROLE.WRITER })
+  const parsed = parseBindingRequest(serializeBindingRequest(request))
+  t.alike(parsed.binding.identityKey, request.binding.identityKey)
+  t.alike(parsed.binding.nonce, request.binding.nonce)
+  t.is(parsed.binding.issuedAtMs, request.binding.issuedAtMs)
+  t.alike(parsed.bindingProof, request.bindingProof)
+  // v1 requests (no nonce) are rejected, not half-parsed
+  const legacy = JSON.parse(serializeBindingRequest(request))
+  legacy.orchardBindingRequest = 1
+  delete legacy.nonce
+  delete legacy.issuedAtMs
+  t.exception(() => parseBindingRequest(JSON.stringify(legacy)), /binding request/i)
 })

@@ -250,11 +250,14 @@ async function main () {
         if (!raw) die('--request or --request-file is required')
         const request = parseBindingRequest(raw)
         const { binding } = request
+        const ageMin = Math.round((Date.now() - binding.issuedAtMs) / 60000)
         console.error('binding request:')
-        console.error(`  display name:         ${binding.displayName}`)
+        console.error(`  display name:         ${sanitize(binding.displayName)}`)
         console.error(`  kind / role:          ${KIND_NAMES[binding.actorKind]} / ${ROLE_NAMES[binding.role]}`)
         console.error(`  identity fingerprint: ${fingerprint(binding.identityKey)}`)
         console.error(`  device fingerprint:   ${fingerprint(binding.deviceKey)}`)
+        console.error(`  issued:               ${new Date(binding.issuedAtMs).toISOString()} (${ageMin} min ago)`)
+        if (ageMin > 60 * 24) console.error('  warning: request is over a day old — confirm it is still intended')
         if (!values.yes) {
           die('verify the fingerprints with the candidate out-of-band, then re-run with --yes')
         }

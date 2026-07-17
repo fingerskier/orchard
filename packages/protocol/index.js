@@ -11,11 +11,22 @@ export const EVENT = {
   CHANNEL_CREATE: 2,
   MEMBER_ADD: 3,
   MEMBER_REMOVE: 4,
-  MESSAGE_ADD: 5,
-  // 6-7 reserved: invite.create/invite.revoke were dropped when reads became
-  // a bearer capability (docs/decisions/0001). Never reuse these tags.
-  PROFILE_SET: 8
+  MESSAGE_ADD: 5
+  // Reserved tags — never reuse (docs/protocol-v1.md):
+  //   6-7  invite.create/invite.revoke, dropped by ADR 0001 (bearer reads)
+  //   8    profile.set, dropped pre-freeze (never had a codec or apply path)
+  //   9    workspace.rotate, reserved by ADR 0002 for epoch rotation
 }
+
+// Signature domain separation: every attestation binds the purpose of the
+// signed bytes, so a proof made for one context can never verify in another
+// (event vs member binding). Changing a domain string is a protocol break.
+export const SIGNING_DOMAIN = {
+  EVENT: b4a.from('orchard/event/v1\n'),
+  MEMBER_BINDING: b4a.from('orchard/member-binding/v1\n')
+}
+
+const inDomain = (domain, bytes) => b4a.concat([domain, bytes])
 
 export const ROLE = { OWNER: 1, ADMIN: 2, WRITER: 3, READER: 4 }
 
@@ -41,6 +52,12 @@ export const LIMITS = {
 }
 
 const CHANNEL_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
+// identifier grammars (ADR 0006): replyTo/threadId reference event ids;
+// targets are '*' or an identity key; correlationId is caller-owned but
+// bounded and control-character free
+const EVENT_ID_RE = /^[0-9a-f]{32}$/
+const IDENTITY_HEX_RE = /^[0-9a-f]{64}$/
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/
 const MESSAGE_KIND_TO_CODE = { text: 1, system: 2 }
 const MESSAGE_CODE_TO_KIND = { 1: 'text', 2: 'system' }
 
@@ -98,11 +115,14 @@ function boundedString (limit, label) {
   }
 }
 
+// non-empty bounded buffer — both uses are proofs, which are never empty.
+// (compact-encoding decodes a zero-length buffer as empty, not null, so the
+// minimum must be checked explicitly.)
 function boundedBuffer (limit, label) {
   return {
     preencode (state, value) {
       check(b4a.isBuffer(value), `${label} must be a buffer`)
-      check(value.byteLength <= limit, `${label} exceeds ${limit} bytes`)
+      check(value.byteLength > 0 && value.byteLength <= limit, `${label} must be 1..${limit} bytes`)
       c.buffer.preencode(state, value)
     },
     encode (state, value) {
@@ -110,7 +130,8 @@ function boundedBuffer (limit, label) {
     },
     decode (state) {
       const value = c.buffer.decode(state)
-      check(value !== null && value.byteLength <= limit, `${label} exceeds ${limit} bytes`)
+      check(value !== null && value.byteLength > 0 && value.byteLength <= limit,
+        `${label} must be 1..${limit} bytes`)
       return value
     }
   }
@@ -166,7 +187,9 @@ const genesisPayload = {
 }
 
 function validateGenesis (p) {
-  check(Number.isInteger(p.schemaVersion) && p.schemaVersion >= 1, 'invalid schemaVersion')
+  // exactly 1: accepting undefined future schema versions would let an old
+  // peer materialize state whose meaning it does not know (FINDINGS C2)
+  check(p.schemaVersion === 1, 'invalid schemaVersion')
   check(typeof p.workspaceName === 'string' && p.workspaceName.length > 0, 'workspaceName required')
   check(isActorKind(p.actorKind), 'invalid actorKind')
 }
@@ -205,6 +228,8 @@ const memberAddPayload = {
     c.uint.preencode(state, p.role)
     c.uint.preencode(state, p.actorKind)
     boundedString(LIMITS.MAX_DISPLAY_NAME_LENGTH, 'displayName').preencode(state, p.displayName)
+    fixed16.preencode(state, p.bindingNonce)
+    c.uint.preencode(state, p.bindingIssuedAtMs)
     boundedBuffer(LIMITS.MAX_PROOF_BYTES, 'bindingProof').preencode(state, p.bindingProof)
   },
   encode (state, p) {
@@ -214,6 +239,8 @@ const memberAddPayload = {
     c.uint.encode(state, p.role)
     c.uint.encode(state, p.actorKind)
     c.string.encode(state, p.displayName)
+    fixed16.encode(state, p.bindingNonce)
+    c.uint.encode(state, p.bindingIssuedAtMs)
     c.buffer.encode(state, p.bindingProof)
   },
   decode (state) {
@@ -224,6 +251,8 @@ const memberAddPayload = {
       role: c.uint.decode(state),
       actorKind: c.uint.decode(state),
       displayName: boundedString(LIMITS.MAX_DISPLAY_NAME_LENGTH, 'displayName').decode(state),
+      bindingNonce: fixed16.decode(state),
+      bindingIssuedAtMs: c.uint.decode(state),
       bindingProof: boundedBuffer(LIMITS.MAX_PROOF_BYTES, 'bindingProof').decode(state)
     }
     validateMemberAdd(p)
@@ -232,9 +261,13 @@ const memberAddPayload = {
 }
 
 function validateMemberAdd (p) {
-  check(isRole(p.role), 'invalid role')
+  // OWNER exists only via genesis (§5.3): the codec rejects it outright
+  check(p.role === ROLE.ADMIN || p.role === ROLE.WRITER || p.role === ROLE.READER, 'invalid role')
   check(isActorKind(p.actorKind), 'invalid actorKind')
   check(typeof p.displayName === 'string', 'displayName required')
+  check(b4a.isBuffer(p.bindingNonce) && p.bindingNonce.byteLength === 16, 'invalid bindingNonce')
+  check(Number.isSafeInteger(p.bindingIssuedAtMs) && p.bindingIssuedAtMs >= 0 &&
+    p.bindingIssuedAtMs <= LIMITS.MAX_TIMESTAMP_MS, 'invalid bindingIssuedAtMs')
 }
 
 const memberRemovePayload = {
@@ -256,6 +289,7 @@ const memberRemovePayload = {
 
 const labelPair = {
   preencode (state, l) {
+    check(typeof l.key === 'string' && l.key.length > 0, 'label key required')
     boundedString(LIMITS.MAX_LABEL_KEY_LENGTH, 'label key').preencode(state, l.key)
     boundedString(LIMITS.MAX_LABEL_VALUE_LENGTH, 'label value').preencode(state, l.value)
   },
@@ -271,6 +305,17 @@ const labelPair = {
   }
 }
 
+// canonical label list: bounded count, non-empty keys, strictly ascending
+// (sorted + unique). Enforced on the RAW wire entries — after collapsing to
+// an object, duplicates and ordering are invisible.
+function validateLabelEntries (entries) {
+  check(entries.length <= LIMITS.MAX_LABELS, 'too many labels')
+  for (let i = 0; i < entries.length; i++) {
+    check(entries[i].key.length > 0, 'label key required')
+    if (i > 0) check(entries[i - 1].key < entries[i].key, 'labels must be strictly ascending by key')
+  }
+}
+
 const targetString = boundedString(LIMITS.MAX_TARGET_LENGTH, 'target')
 const labelArray = c.array(labelPair)
 const targetArray = c.array(targetString)
@@ -278,6 +323,7 @@ const targetArray = c.array(targetString)
 const messagePayload = {
   preencode (state, p) {
     validateMessage(p)
+    validateLabelEntries(labelEntries(p.labels))
     c.string.preencode(state, p.channelId)
     c.uint.preencode(state, MESSAGE_KIND_TO_CODE[p.kind])
     boundedString(LIMITS.MAX_MEDIA_TYPE_LENGTH, 'mediaType').preencode(state, p.mediaType)
@@ -310,9 +356,11 @@ const messagePayload = {
       targets: targetArray.decode(state),
       replyTo: optionalId.decode(state),
       threadId: optionalId.decode(state),
-      correlationId: optionalId.decode(state),
-      labels: labelsFromEntries(labelArray.decode(state))
+      correlationId: optionalId.decode(state)
     }
+    const entries = labelArray.decode(state)
+    validateLabelEntries(entries)
+    p.labels = labelsFromEntries(entries)
     check(p.kind !== undefined, 'invalid message kind')
     validateMessage(p)
     return p
@@ -338,10 +386,16 @@ function validateMessage (p) {
   check(typeof p.mediaType === 'string' && p.mediaType.length > 0, 'mediaType required')
   check(typeof p.text === 'string', 'text required')
   check(b4a.byteLength(p.text) <= LIMITS.MAX_TEXT_BYTES, `text exceeds ${LIMITS.MAX_TEXT_BYTES} bytes`)
-  check(Array.isArray(p.targets) && p.targets.length <= LIMITS.MAX_TARGETS, 'too many targets')
+  check(Array.isArray(p.targets) && p.targets.length > 0 && p.targets.length <= LIMITS.MAX_TARGETS, 'invalid targets')
   for (const target of p.targets) {
-    check(typeof target === 'string' && target.length > 0 && b4a.byteLength(target) <= LIMITS.MAX_TARGET_LENGTH, 'invalid target')
+    check(target === '*' || (typeof target === 'string' && IDENTITY_HEX_RE.test(target)),
+      'target must be * or a 64-char hex identity key')
   }
+  check(p.replyTo === null || EVENT_ID_RE.test(p.replyTo), 'replyTo must be a 32-char hex event id')
+  check(p.threadId === null || EVENT_ID_RE.test(p.threadId), 'threadId must be a 32-char hex event id')
+  check(p.correlationId === null || (typeof p.correlationId === 'string' &&
+    p.correlationId.length > 0 && b4a.byteLength(p.correlationId) <= LIMITS.MAX_ID_STRING_LENGTH &&
+    !CONTROL_CHARS_RE.test(p.correlationId)), 'invalid correlationId')
   const entries = Object.entries(p.labels ?? {})
   check(entries.length <= LIMITS.MAX_LABELS, 'too many labels')
 }
@@ -483,6 +537,10 @@ export function createEventId () {
   return crypto.randomBytes(16)
 }
 
+export function createBindingNonce () {
+  return crypto.randomBytes(16)
+}
+
 export async function createActor ({ mnemonic, seed, deviceSeed } = {}) {
   if (!mnemonic && !seed) mnemonic = IdentityKey.generateMnemonic()
   const identity = await IdentityKey.from(mnemonic ? { mnemonic } : { seed })
@@ -512,7 +570,8 @@ export function buildEvent ({ workspaceId, type, writerKey, payload, actor, crea
     payload: payloadBuf
   }
   const unsignedBytes = encodeUnsignedEvent(unsigned)
-  const proof = IdentityKey.attestData(unsignedBytes, actor.deviceKeyPair, actor.bootstrapProof)
+  const proof = IdentityKey.attestData(
+    inDomain(SIGNING_DOMAIN.EVENT, unsignedBytes), actor.deviceKeyPair, actor.bootstrapProof)
   const event = { ...unsigned, proof }
   encodeEvent(event) // enforce size limits before the event escapes
   return event
@@ -529,7 +588,7 @@ export function verifyEvent (event) {
   }
   let info = null
   try {
-    info = IdentityKey.verify(event.proof, unsignedBytes, {
+    info = IdentityKey.verify(event.proof, inDomain(SIGNING_DOMAIN.EVENT, unsignedBytes), {
       expectedIdentity: event.authorIdentity,
       expectedDevice: event.authorDevice
     })
@@ -553,6 +612,8 @@ const memberBindingEncoding = {
     c.uint.preencode(state, m.role)
     c.uint.preencode(state, m.actorKind)
     boundedString(LIMITS.MAX_DISPLAY_NAME_LENGTH, 'displayName').preencode(state, m.displayName ?? '')
+    fixed16.preencode(state, m.nonce)
+    c.uint.preencode(state, m.issuedAtMs)
   },
   encode (state, m) {
     fixed32.encode(state, m.workspaceId)
@@ -562,6 +623,8 @@ const memberBindingEncoding = {
     c.uint.encode(state, m.role)
     c.uint.encode(state, m.actorKind)
     c.string.encode(state, m.displayName ?? '')
+    fixed16.encode(state, m.nonce)
+    c.uint.encode(state, m.issuedAtMs)
   },
   decode (state) {
     return {
@@ -571,7 +634,9 @@ const memberBindingEncoding = {
       writerKey: fixed32.decode(state),
       role: c.uint.decode(state),
       actorKind: c.uint.decode(state),
-      displayName: boundedString(LIMITS.MAX_DISPLAY_NAME_LENGTH, 'displayName').decode(state)
+      displayName: boundedString(LIMITS.MAX_DISPLAY_NAME_LENGTH, 'displayName').decode(state),
+      nonce: fixed16.decode(state),
+      issuedAtMs: c.uint.decode(state)
     }
   }
 }
@@ -579,12 +644,16 @@ const memberBindingEncoding = {
 export function encodeMemberBinding (binding) {
   check(isRole(binding.role), 'invalid role')
   check(isActorKind(binding.actorKind), 'invalid actorKind')
+  check(b4a.isBuffer(binding.nonce) && binding.nonce.byteLength === 16, 'invalid binding nonce')
+  check(Number.isSafeInteger(binding.issuedAtMs) && binding.issuedAtMs >= 0 &&
+    binding.issuedAtMs <= LIMITS.MAX_TIMESTAMP_MS, 'invalid binding issuedAtMs')
   return encodeWith(memberBindingEncoding, binding)
 }
 
 export function attestMemberBinding (binding, actor) {
   const bytes = encodeMemberBinding(binding)
-  return IdentityKey.attestData(bytes, actor.deviceKeyPair, actor.bootstrapProof)
+  return IdentityKey.attestData(
+    inDomain(SIGNING_DOMAIN.MEMBER_BINDING, bytes), actor.deviceKeyPair, actor.bootstrapProof)
 }
 
 export function verifyMemberBinding (binding, proof) {
@@ -596,7 +665,7 @@ export function verifyMemberBinding (binding, proof) {
   }
   let info = null
   try {
-    info = IdentityKey.verify(proof, bytes, {
+    info = IdentityKey.verify(proof, inDomain(SIGNING_DOMAIN.MEMBER_BINDING, bytes), {
       expectedIdentity: binding.identityKey,
       expectedDevice: binding.deviceKey
     })

@@ -4,7 +4,8 @@ Private distributed messaging for human and AI peers. No servers: peers replicat
 encrypted, multiwriter event log (Holepunch stack — Autobase/Corestore/Hyperswarm) and
 derive channel/member/message state from a deterministic apply kernel.
 
-Full design: [PLAN.md](./PLAN.md), decisions in [docs/decisions/](docs/decisions/),
+Full design: [PLAN.md](./PLAN.md), wire format: [docs/protocol-v1.md](docs/protocol-v1.md)
+(frozen, pinned by golden vectors), decisions in [docs/decisions/](docs/decisions/),
 work queue in [NEXT-STEPS.md](./NEXT-STEPS.md).
 
 Status: **headless two-peer vertical prototype** — a human and an agent can

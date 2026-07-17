@@ -8,6 +8,7 @@ export const K = {
   memberByWriter: hex => `member!w!${hex}`,
   memberPrefix: () => 'member!id!',
   seen: hex => `seen!${hex}`,
+  bindingNonce: hex => `bnonce!${hex}`,
   message: (channelId, seq) => `msg!${channelId}!${String(seq).padStart(12, '0')}`,
   messagePrefix: channelId => `msg!${channelId}!`,
   messageById: hex => `msgid!${hex}`,
