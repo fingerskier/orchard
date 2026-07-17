@@ -237,6 +237,13 @@ This prevents a valid member from relabeling another writer's data as its own.
 
 ## 8. Invitations and admission
 
+> **Superseded in part by [ADR 0001](docs/decisions/0001-reads-are-bearer-capability.md)
+> (2026-07-17):** read access is a bearer capability and approval gates writes
+> only. The capability-disclosure-after-approval step in §8.2, the
+> request-only invite framing in §8.4, and the `invite.create`/`invite.revoke`
+> event types in §10.2 are no longer part of v1. Blind pairing remains an
+> optional later UX improvement, not a security gate.
+
 Use `blind-pairing` for the bootstrap exchange, then commit membership through the replicated log.
 
 ### 8.1 Invite properties
@@ -516,6 +523,12 @@ Use:
 ---
 
 ## 13. Local application API
+
+> **Superseded as a wire shape by [ADR 0004](docs/decisions/0004-jsonl-op-model-is-the-local-api.md)
+> (2026-07-17):** the shipped JSONL `{op: ...}` protocol is the authoritative
+> local API; the dotted `{command, body}` envelope below was never implemented.
+> This section survives as the capability checklist (which operations and
+> events must exist), and §13.4's routing defaults remain binding.
 
 Expose the same logical API to desktop and headless hosts.
 

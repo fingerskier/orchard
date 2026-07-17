@@ -10,9 +10,11 @@ import {
   ACTOR_KIND,
   LIMITS,
   createEventId,
+  createBindingNonce,
   createActor,
   buildEvent,
   encodeEvent,
+  encodeUnsignedEvent,
   decodeEvent,
   verifyEvent,
   encodePayload,
@@ -22,7 +24,8 @@ import {
   verifyMemberBinding,
   validateChannelId,
   fingerprint,
-  ProtocolError
+  ProtocolError,
+  SIGNING_DOMAIN
 } from '@orchard/protocol'
 
 async function makeActor () {
@@ -32,6 +35,21 @@ async function makeActor () {
 
 function makeWorkspaceId () {
   return crypto.randomBytes(32)
+}
+
+function makeBinding (candidate, workspaceId, overrides = {}) {
+  return {
+    workspaceId,
+    identityKey: candidate.identityPublicKey,
+    deviceKey: candidate.deviceKeyPair.publicKey,
+    writerKey: crypto.randomBytes(32),
+    role: ROLE.WRITER,
+    actorKind: ACTOR_KIND.AGENT,
+    displayName: 'build-agent',
+    nonce: createBindingNonce(),
+    issuedAtMs: 1783699200000,
+    ...overrides
+  }
 }
 
 function makeMessageEvent (actor, workspaceId, overrides = {}) {
@@ -184,15 +202,7 @@ test('member binding attested by candidate verifies', async t => {
   const owner = await makeActor()
   const candidate = await makeActor()
   const workspaceId = makeWorkspaceId()
-  const binding = {
-    workspaceId,
-    identityKey: candidate.identityPublicKey,
-    deviceKey: candidate.deviceKeyPair.publicKey,
-    writerKey: crypto.randomBytes(32),
-    role: ROLE.WRITER,
-    actorKind: ACTOR_KIND.AGENT,
-    displayName: 'build-agent'
-  }
+  const binding = makeBinding(candidate, workspaceId)
   const proof = attestMemberBinding(binding, candidate)
   const info = verifyMemberBinding(binding, proof)
   t.ok(info)
@@ -210,24 +220,29 @@ test('member binding attested by candidate verifies', async t => {
 test('member.add payload carries binding and proof round trip', async t => {
   const candidate = await makeActor()
   const workspaceId = makeWorkspaceId()
-  const binding = {
-    workspaceId,
-    identityKey: candidate.identityPublicKey,
-    deviceKey: candidate.deviceKeyPair.publicKey,
-    writerKey: crypto.randomBytes(32),
-    role: ROLE.WRITER,
-    actorKind: ACTOR_KIND.AGENT,
-    displayName: 'build-agent'
-  }
+  const binding = makeBinding(candidate, workspaceId)
   const proof = attestMemberBinding(binding, candidate)
-  const payload = { ...binding, bindingProof: proof }
+  const payload = {
+    ...binding,
+    bindingNonce: binding.nonce,
+    bindingIssuedAtMs: binding.issuedAtMs,
+    bindingProof: proof
+  }
   const buf = encodePayload(EVENT.MEMBER_ADD, payload)
   const back = decodePayload(EVENT.MEMBER_ADD, buf)
   t.alike(back.identityKey, binding.identityKey)
+  t.alike(back.bindingNonce, binding.nonce)
+  t.is(back.bindingIssuedAtMs, binding.issuedAtMs)
   t.alike(back.bindingProof, proof)
   t.is(back.role, ROLE.WRITER)
   t.is(back.actorKind, ACTOR_KIND.AGENT)
-  t.ok(verifyMemberBinding({ ...back, workspaceId }, back.bindingProof))
+  // every peer re-verifies candidate consent from the replicated payload alone
+  t.ok(verifyMemberBinding({
+    ...back,
+    workspaceId,
+    nonce: back.bindingNonce,
+    issuedAtMs: back.bindingIssuedAtMs
+  }, back.bindingProof))
 })
 
 test('fingerprint is short and stable', async t => {
@@ -240,14 +255,139 @@ test('fingerprint is short and stable', async t => {
 
 test('encodeMemberBinding is canonical', async t => {
   const candidate = await makeActor()
-  const binding = {
-    workspaceId: makeWorkspaceId(),
-    identityKey: candidate.identityPublicKey,
-    deviceKey: candidate.deviceKeyPair.publicKey,
-    writerKey: crypto.randomBytes(32),
-    role: ROLE.WRITER,
-    actorKind: ACTOR_KIND.AGENT,
-    displayName: 'a'
-  }
+  const binding = makeBinding(candidate, makeWorkspaceId(), { displayName: 'a' })
   t.alike(encodeMemberBinding(binding), encodeMemberBinding({ ...binding }))
+})
+
+test('timestamp outside the valid Date range fails closed', async t => {
+  const actor = await makeActor()
+  const workspaceId = makeWorkspaceId()
+  const payload = {
+    channelId: 'main',
+    kind: 'text',
+    mediaType: 'text/markdown',
+    text: 'when?',
+    targets: ['*'],
+    replyTo: null,
+    threadId: null,
+    correlationId: null,
+    labels: {}
+  }
+  // MAX_TIMESTAMP_MS is the largest renderable Date; the boundary passes
+  const atMax = buildEvent({
+    workspaceId,
+    type: EVENT.MESSAGE_ADD,
+    writerKey: crypto.randomBytes(32),
+    payload,
+    actor,
+    createdAtMs: LIMITS.MAX_TIMESTAMP_MS
+  })
+  t.ok(decodeEvent(encodeEvent(atMax)))
+  t.ok(new Date(atMax.createdAtMs).toISOString())
+  // anything beyond it is rejected before the event can escape or apply
+  t.exception(() => buildEvent({
+    workspaceId,
+    type: EVENT.MESSAGE_ADD,
+    writerKey: crypto.randomBytes(32),
+    payload,
+    actor,
+    createdAtMs: LIMITS.MAX_TIMESTAMP_MS + 1
+  }), /createdAtMs/)
+  t.exception(() => buildEvent({
+    workspaceId,
+    type: EVENT.MESSAGE_ADD,
+    writerKey: crypto.randomBytes(32),
+    payload,
+    actor,
+    createdAtMs: Number.MAX_SAFE_INTEGER
+  }), /createdAtMs/)
+})
+
+test('signature domains separate events from member bindings', async t => {
+  const actor = await makeActor()
+  const workspaceId = makeWorkspaceId()
+
+  // a binding proof is bound to the member-binding domain: the identical
+  // bytes do NOT verify without it
+  const binding = makeBinding(actor, workspaceId)
+  const bindingProof = attestMemberBinding(binding, actor)
+  t.ok(verifyMemberBinding(binding, bindingProof))
+  t.is(IdentityKey.verify(bindingProof, encodeMemberBinding(binding), {
+    expectedIdentity: actor.identityPublicKey,
+    expectedDevice: actor.deviceKeyPair.publicKey
+  }), null, 'binding proof must not verify without its domain prefix')
+
+  // an event proof is bound to the event domain likewise
+  const event = makeMessageEvent(actor, workspaceId)
+  const { proof, ...unsigned } = event
+  t.ok(verifyEvent(event))
+  t.is(IdentityKey.verify(proof, encodeUnsignedEvent(unsigned), {
+    expectedIdentity: actor.identityPublicKey,
+    expectedDevice: actor.deviceKeyPair.publicKey
+  }), null, 'event proof must not verify without its domain prefix')
+
+  // and the domains are distinct
+  t.unlike(SIGNING_DOMAIN.EVENT, SIGNING_DOMAIN.MEMBER_BINDING)
+})
+
+test('identifier grammars are enforced (ADR 0006)', async t => {
+  const actor = await makeActor()
+  const workspaceId = makeWorkspaceId()
+  const good = overrides => makeMessageEvent(actor, workspaceId, overrides)
+
+  // targets: '*' or 64-char hex identity, never empty
+  t.ok(good({ targets: ['*'] }))
+  t.ok(good({ targets: ['ab'.repeat(32)] }))
+  t.exception(() => good({ targets: [] }), /targets/i)
+  t.exception(() => good({ targets: ['agent:def456'] }), /target/i)
+  t.exception(() => good({ targets: ['AB'.repeat(32)] }), /target/i)
+
+  // correlationId: bounded, control-character free
+  t.ok(good({ correlationId: 'job-42' }))
+  t.exception(() => good({ correlationId: 'badbell' }), /correlationId/i)
+  t.exception(() => good({ correlationId: 'x'.repeat(LIMITS.MAX_ID_STRING_LENGTH + 1) }), /correlationId/i)
+
+  // replyTo/threadId: 32-char hex event ids
+  const payload = (over = {}) => ({
+    channelId: 'main',
+    kind: 'text',
+    mediaType: 'text/markdown',
+    text: 'x',
+    targets: ['*'],
+    replyTo: null,
+    threadId: null,
+    correlationId: null,
+    labels: {},
+    ...over
+  })
+  const eid = b4a.toString(createEventId(), 'hex')
+  t.ok(encodePayload(EVENT.MESSAGE_ADD, payload({ replyTo: eid, threadId: eid })))
+  t.exception(() => encodePayload(EVENT.MESSAGE_ADD, payload({ replyTo: 'm1' })), /replyTo/i)
+  t.exception(() => encodePayload(EVENT.MESSAGE_ADD, payload({ threadId: 'not-hex' })), /threadId/i)
+})
+
+test('genesis schemaVersion is exactly 1', async t => {
+  const base = { workspaceName: 'lab', displayName: 'Matt', actorKind: ACTOR_KIND.HUMAN }
+  t.ok(encodePayload(EVENT.WORKSPACE_GENESIS, { ...base, schemaVersion: 1 }))
+  t.exception(() => encodePayload(EVENT.WORKSPACE_GENESIS, { ...base, schemaVersion: 2 }), /schemaVersion/i)
+  t.exception(() => encodePayload(EVENT.WORKSPACE_GENESIS, { ...base, schemaVersion: 0 }), /schemaVersion/i)
+})
+
+test('binding nonce and issuedAtMs are validated', async t => {
+  const actor = await makeActor()
+  const workspaceId = makeWorkspaceId()
+  t.exception(() => encodeMemberBinding(makeBinding(actor, workspaceId, { nonce: crypto.randomBytes(8) })), /nonce/i)
+  t.exception(() => encodeMemberBinding(makeBinding(actor, workspaceId, { issuedAtMs: LIMITS.MAX_TIMESTAMP_MS + 1 })), /issuedAtMs/i)
+  // two requests for the same keys/role still differ by nonce -> different signed bytes
+  const b1 = makeBinding(actor, workspaceId)
+  const b2 = { ...b1, nonce: createBindingNonce() }
+  t.unlike(encodeMemberBinding(b1), encodeMemberBinding(b2))
+})
+
+test('trailing bytes are rejected on decode (full consumption)', async t => {
+  const actor = await makeActor()
+  const event = makeMessageEvent(actor, makeWorkspaceId())
+  const encoded = encodeEvent(event)
+  t.exception(() => decodeEvent(b4a.concat([encoded, b4a.from([0x42])])), /trailing/i)
+  t.exception(() => decodePayload(EVENT.MESSAGE_ADD, b4a.concat([event.payload, b4a.from([0x42])])), /trailing/i)
 })

@@ -12,6 +12,7 @@ import {
   verifyEvent,
   verifyMemberBinding,
   attestMemberBinding,
+  createBindingNonce,
   validateChannelId,
   isRole,
   canWrite,
@@ -43,6 +44,9 @@ async function applyEvents (nodes, view, host, ctx) {
     if (await view.get(K.seen(eventIdHex))) continue
 
     if (event.type === EVENT.WORKSPACE_GENESIS) {
+      // root of trust: genesis is only accepted from the Autobase bootstrap
+      // core, whose key IS the workspace id — no other writer can mint one
+      if (!b4a.equals(event.writerKey, workspaceId)) continue
       await applyGenesis(event, payload, view)
     } else {
       const author = await getAuthor(view, event)
@@ -61,7 +65,10 @@ async function applyEvents (nodes, view, host, ctx) {
           await applyMessage(event, payload, view, author, eventIdHex)
           break
         default:
-          continue // unknown types fail closed and stay replayable-safe via seen marker below
+          // unreachable in v1: decodeEvent rejects unknown types before the
+          // switch. Kept as a fail-closed guard; NOT seen-marked, so a future
+          // version that understands the type can still apply it on rebuild.
+          continue
       }
     }
     await view.put(K.seen(eventIdHex), 1)
@@ -73,6 +80,7 @@ async function getAuthor (view, event) {
   if (!identityHex) return null
   const member = await getValue(view, K.memberByIdentity(identityHex))
   if (!member || !member.active) return null
+  if (member.writer !== hex(event.writerKey)) return null // stale core after re-admission
   if (member.identity !== hex(event.authorIdentity)) return null
   if (member.device !== hex(event.authorDevice)) return null
   return member
@@ -125,8 +133,18 @@ async function applyMemberAdd (event, payload, view, host, author, workspaceId) 
   if (!isRole(payload.role) || payload.role === ROLE.OWNER) return // OWNER exists only via genesis
   const identityHex = hex(payload.identityKey)
   const writerHex = hex(payload.writerKey)
-  if (await view.get(K.memberByIdentity(identityHex))) return // idempotent; MVP has no re-admission
-  if (await view.get(K.memberByWriter(writerHex))) return // one member per writer core
+  const existing = await getValue(view, K.memberByIdentity(identityHex))
+  if (existing && existing.active) return // active members are never rebound via member.add
+  // a writer core is bound at most once, EVER — including back to the same
+  // identity. Re-binding a removed member's old core would retroactively
+  // accept events they appended (and withheld) while removed, defeating
+  // write revocation. Re-admission requires a never-before-bound core
+  // (ADR 0003; Peer.rejoinWorkspace mints one).
+  if (await view.get(K.memberByWriter(writerHex))) return
+  // one admission per candidate-signed binding: a consumed nonce can never be
+  // replayed, so re-admission always requires fresh candidate consent
+  const nonceHex = hex(payload.bindingNonce)
+  if (await view.get(K.bindingNonce(nonceHex))) return
   const binding = {
     workspaceId,
     identityKey: payload.identityKey,
@@ -134,10 +152,13 @@ async function applyMemberAdd (event, payload, view, host, author, workspaceId) 
     writerKey: payload.writerKey,
     role: payload.role,
     actorKind: payload.actorKind,
-    displayName: payload.displayName
+    displayName: payload.displayName,
+    nonce: payload.bindingNonce,
+    issuedAtMs: payload.bindingIssuedAtMs
   }
   // candidate consent: the admitted keys/role must be attested by the candidate itself
   if (!verifyMemberBinding(binding, payload.bindingProof)) return
+  await view.put(K.bindingNonce(nonceHex), 1)
   await view.put(K.memberByIdentity(identityHex), {
     identity: identityHex,
     device: hex(payload.deviceKey),
@@ -175,6 +196,9 @@ async function applyMemberRemove (payload, view, host, author) {
 
 async function applyMessage (event, payload, view, author, eventIdHex) {
   if (!canWrite(author.role)) return
+  // 'system' is reserved authority (ADR 0006): only owner/admin may author it,
+  // and clients must still render it as coming from that member, not the app
+  if (payload.kind === 'system' && !canManageMembers(author.role)) return
   if (!(await view.get(K.channel(payload.channelId)))) return
   const meta = (await getValue(view, K.meta())) ?? { nextSeq: 0 }
   const seq = meta.nextSeq
@@ -201,7 +225,7 @@ async function applyMessage (event, payload, view, author, eventIdHex) {
 }
 
 export class Workspace extends EventEmitter {
-  constructor (store, { actor, key = null, encryptionKey, displayName = '', actorKind }) {
+  constructor (store, { actor, key = null, encryptionKey, displayName = '', actorKind, writerKeyPair = null }) {
     super()
     if (!actor) throw new Error('workspace requires an actor')
     if (!encryptionKey) throw new Error('workspace requires an encryptionKey')
@@ -219,7 +243,11 @@ export class Workspace extends EventEmitter {
       apply: (nodes, view, host) => applyEvents(nodes, view, host, ctx),
       valueEncoding: 'binary',
       encryptionKey,
-      encrypt: true
+      encrypt: true,
+      // explicit local writer keypair: autobase pins its default local core
+      // via bootstrap user data, so a rejoin (fresh writer after removal,
+      // ADR 0003) must override it rather than rely on store namespacing
+      keyPair: writerKeyPair
     })
     this.base.on('update', () => this.emit('update'))
   }
@@ -236,8 +264,8 @@ export class Workspace extends EventEmitter {
     return ws
   }
 
-  static async open (store, { actor, key, encryptionKey, displayName = '', actorKind }) {
-    const ws = new Workspace(store, { actor, key, encryptionKey, displayName, actorKind })
+  static async open (store, { actor, key, encryptionKey, displayName = '', actorKind, writerKeyPair = null }) {
+    const ws = new Workspace(store, { actor, key, encryptionKey, displayName, actorKind, writerKeyPair })
     await ws.ready()
     return ws
   }
@@ -291,7 +319,9 @@ export class Workspace extends EventEmitter {
     return event
   }
 
-  // candidate side of admission: attest workspace-scoped keys + requested role
+  // candidate side of admission: attest workspace-scoped keys + requested role.
+  // The nonce makes each request single-use (the kernel consumes it), so a
+  // captured request cannot be replayed for re-admission without fresh consent.
   requestBinding ({ role = ROLE.WRITER } = {}) {
     const binding = {
       workspaceId: this.key,
@@ -300,14 +330,30 @@ export class Workspace extends EventEmitter {
       writerKey: this.writerKey,
       role,
       actorKind: this.actorKind,
-      displayName: this.displayName
+      displayName: this.displayName,
+      nonce: createBindingNonce(),
+      issuedAtMs: Date.now()
     }
     return { binding, bindingProof: attestMemberBinding(binding, this.actor) }
+  }
+
+  // local view of this peer's own membership record (null before admission)
+  async _self () {
+    await this.base.update()
+    return getValue(this.view, K.memberByIdentity(hex(this.actor.identityPublicKey)))
+  }
+
+  async _requireManagementAuthority () {
+    const me = await this._self()
+    if (!me || !me.active || !canManageMembers(me.role)) {
+      throw new Error('member management requires an active owner/admin membership')
+    }
   }
 
   // admitter side: refuse locally before appending; the kernel re-checks everything
   async addMember ({ binding, bindingProof }) {
     if (!this.writable) throw new Error('workspace is not writable for this peer')
+    await this._requireManagementAuthority()
     if (!b4a.equals(binding.workspaceId, this.key)) {
       throw new Error('binding is scoped to a different workspace')
     }
@@ -324,12 +370,19 @@ export class Workspace extends EventEmitter {
       role: binding.role,
       actorKind: binding.actorKind,
       displayName: binding.displayName,
+      bindingNonce: binding.nonce,
+      bindingIssuedAtMs: binding.issuedAtMs,
       bindingProof
     })
   }
 
   async removeMember (identityKey, { reason = '' } = {}) {
     if (!this.writable) throw new Error('workspace is not writable for this peer')
+    await this._requireManagementAuthority()
+    const target = await this.getMember(identityKey)
+    if (!target) throw new Error('unknown member')
+    if (!target.active) throw new Error('member is already removed')
+    if (target.role === ROLE.OWNER) throw new Error('the owner cannot be removed')
     return this._append(EVENT.MEMBER_REMOVE, { identityKey, reason })
   }
 

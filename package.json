@@ -10,11 +10,16 @@
   ],
   "scripts": {
     "test": "npm run test --workspaces --if-present",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package",
+    "test:unit": "npm run test:unit --workspaces --if-present",
+    "test:net": "npm run test:net --workspaces --if-present"
   },
   "license": "MIT",
   "devDependencies": {
     "brittle": "^4.1.0",
     "patch-package": "8.0.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }

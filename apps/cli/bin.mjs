@@ -11,7 +11,8 @@ import {
   encodeInvite,
   decodeInvite,
   serializeBindingRequest,
-  parseBindingRequest
+  parseBindingRequest,
+  parseBootstrap
 } from '@orchard/peer-core'
 
 const KINDS = { human: ACTOR_KIND.HUMAN, agent: ACTOR_KIND.AGENT, service: ACTOR_KIND.SERVICE }
@@ -33,12 +34,16 @@ commands
   create-channel  create a channel          --dir --channel [--name]
   send            send a message            --dir --channel --text [--to ... --label k=v]
   read            read a channel            --dir --channel [--limit]
+  remove          remove a member           --dir --identity <hex> [--reason] --yes
   serve           stay online               --dir [--workspace]
+
+one process per profile: a running 'serve' locks --dir; stop it before
+running other commands on the same directory.
 
 common options
   --dir <path>         peer storage dir (or ORCHARD_DIR)
   --workspace <hex>    workspace key; defaults to the only joined workspace
-  --bootstrap <list>   comma-separated host:port DHT bootstrap override
+  --bootstrap <list>   host:port,... DHT override, or 'public' (the default)
   --offline            skip networking for this command
   --linger <seconds>   how long to stay online to sync (default 5)
   --json               machine-readable output
@@ -56,6 +61,8 @@ const { values, positionals } = parseArgs({
     invite: { type: 'string' },
     request: { type: 'string' },
     'request-file': { type: 'string' },
+    identity: { type: 'string' },
+    reason: { type: 'string' },
     channel: { type: 'string' },
     name: { type: 'string' },
     text: { type: 'string' },
@@ -92,11 +99,6 @@ function storageDir () {
   const dir = values.dir ?? process.env.ORCHARD_DIR
   if (!dir) die('--dir (or ORCHARD_DIR) is required')
   return dir
-}
-
-function parseBootstrap () {
-  if (!values.bootstrap) return undefined
-  return values.bootstrap.split(',').map(s => s.trim()).filter(Boolean)
 }
 
 function lingerMs () {
@@ -140,7 +142,7 @@ async function resolveWorkspace (peer, profile = {}) {
 
 async function goOnline (peer, ws) {
   if (values.offline) return false
-  await peer.startNetworking({ bootstrap: parseBootstrap() })
+  await peer.startNetworking({ bootstrap: parseBootstrap(values.bootstrap) })
   console.error(`orchard: swarm key ${b4a.toString(peer.swarm.keyPair.publicKey, 'hex').slice(0, 8)}`)
   peer.swarm.on('connection', conn => {
     console.error(`orchard: peer connected ${b4a.toString(conn.remotePublicKey, 'hex').slice(0, 8)}`)
@@ -162,11 +164,18 @@ async function settle (ws, ms = lingerMs()) {
   await ws.update()
 }
 
+// untrusted text goes through here before reaching the terminal: strip
+// escape/control characters (keeping newline and tab) so a hostile message
+// can't inject terminal control sequences
+function sanitize (s) {
+  return String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2028\u2029]/g, '\uFFFD')
+}
+
 function formatMessage (m) {
   const when = new Date(m.createdAtMs).toISOString()
-  const who = `${m.authorDisplayName || 'unknown'} (${fingerprint(b4a.from(m.author, 'hex'))}, ${KIND_NAMES[m.actorKind] ?? m.actorKind})`
-  const to = m.targets.includes('*') ? '' : ` -> [${m.targets.join(', ')}]`
-  return `[${m.channelId}] ${when} ${who}${to}: ${m.text}`
+  const who = `${sanitize(m.authorDisplayName || 'unknown')} (${fingerprint(b4a.from(m.author, 'hex'))}, ${KIND_NAMES[m.actorKind] ?? m.actorKind})`
+  const to = m.targets.includes('*') ? '' : ` -> [${m.targets.map(sanitize).join(', ')}]`
+  return `[${m.channelId}] ${when} ${who}${to}: ${sanitize(m.text)}`
 }
 
 async function main () {
@@ -175,7 +184,15 @@ async function main () {
     process.exit(command ? 0 : 1)
   }
 
-  const peer = await Peer.open(storageDir())
+  let peer
+  try {
+    peer = await Peer.open(storageDir())
+  } catch (err) {
+    if (/locked/i.test(err.message)) {
+      die(`another orchard process is using this profile directory (one process per --dir) — stop it (e.g. a running 'serve') and retry`)
+    }
+    throw err
+  }
   let exitCode = 0
   try {
     switch (command) {
@@ -233,11 +250,14 @@ async function main () {
         if (!raw) die('--request or --request-file is required')
         const request = parseBindingRequest(raw)
         const { binding } = request
+        const ageMin = Math.round((Date.now() - binding.issuedAtMs) / 60000)
         console.error('binding request:')
-        console.error(`  display name:         ${binding.displayName}`)
+        console.error(`  display name:         ${sanitize(binding.displayName)}`)
         console.error(`  kind / role:          ${KIND_NAMES[binding.actorKind]} / ${ROLE_NAMES[binding.role]}`)
         console.error(`  identity fingerprint: ${fingerprint(binding.identityKey)}`)
         console.error(`  device fingerprint:   ${fingerprint(binding.deviceKey)}`)
+        console.error(`  issued:               ${new Date(binding.issuedAtMs).toISOString()} (${ageMin} min ago)`)
+        if (ageMin > 60 * 24) console.error('  warning: request is over a day old — confirm it is still intended')
         if (!values.yes) {
           die('verify the fingerprints with the candidate out-of-band, then re-run with --yes')
         }
@@ -245,8 +265,16 @@ async function main () {
         const online = await goOnline(peer, ws)
         const event = await ws.addMember(request)
         if (online) await settle(ws)
+        // 'appended' is not 'admitted': confirm the deterministic kernel
+        // actually materialized the membership before reporting success
+        const member = await ws.getMember(binding.identityKey)
+        const applied = Boolean(member && member.active &&
+          member.writer === b4a.toString(binding.writerKey, 'hex'))
+        if (!applied) {
+          throw new Error('admission was appended but did not materialize — the kernel rejected it (insufficient role?) or the view has not caught up')
+        }
         out({ admitted: b4a.toString(binding.identityKey, 'hex'), eventId: b4a.toString(event.eventId, 'hex') },
-          `admitted ${binding.displayName} (${fingerprint(binding.identityKey)}) as ${ROLE_NAMES[binding.role]}`)
+          `admitted ${sanitize(binding.displayName)} (${fingerprint(binding.identityKey)}) as ${ROLE_NAMES[binding.role]}`)
         break
       }
 
@@ -255,7 +283,7 @@ async function main () {
         if (await goOnline(peer, ws)) await settle(ws)
         const members = await ws.listMembers()
         out(members, members.map(m =>
-          `${m.active ? 'active ' : 'removed'} ${ROLE_NAMES[m.role].padEnd(6)} ${KIND_NAMES[m.actorKind].padEnd(7)} ${fingerprint(b4a.from(m.identity, 'hex'))}  ${m.displayName}`
+          `${m.active ? 'active ' : 'removed'} ${ROLE_NAMES[m.role].padEnd(6)} ${KIND_NAMES[m.actorKind].padEnd(7)} ${m.identity}  ${sanitize(m.displayName)}`
         ).join('\n') || '(none)')
         break
       }
@@ -264,7 +292,7 @@ async function main () {
         const ws = await resolveWorkspace(peer)
         if (await goOnline(peer, ws)) await settle(ws)
         const channels = await ws.listChannels()
-        out(channels, channels.map(c => `#${c.channelId}  ${c.name}`).join('\n') || '(none)')
+        out(channels, channels.map(c => `#${c.channelId}  ${sanitize(c.name)}`).join('\n') || '(none)')
         break
       }
 
@@ -304,6 +332,30 @@ async function main () {
         const messages = await ws.listMessages(channelId, { limit })
         if (values.json) for (const m of messages) console.log(JSON.stringify(m))
         else console.log(messages.map(formatMessage).join('\n') || '(no messages)')
+        break
+      }
+
+      case 'remove': {
+        const identityHex = requireOption('--identity')
+        if (!/^[0-9a-f]{64}$/.test(identityHex)) die('--identity must be a 64-char hex identity key')
+        const ws = await resolveWorkspace(peer)
+        const target = await ws.getMember(identityHex)
+        if (!target) die('unknown member — check members for identity keys')
+        console.error('removing member:')
+        console.error(`  display name:         ${sanitize(target.displayName)}`)
+        console.error(`  kind / role:          ${KIND_NAMES[target.actorKind]} / ${ROLE_NAMES[target.role]}`)
+        console.error(`  identity fingerprint: ${fingerprint(b4a.from(target.identity, 'hex'))}`)
+        console.error('  note: removal revokes future writes only — the member keeps read access (ADR 0001)')
+        if (!values.yes) die('re-run with --yes to confirm')
+        const online = await goOnline(peer, ws)
+        const event = await ws.removeMember(b4a.from(identityHex, 'hex'), { reason: values.reason ?? '' })
+        if (online) await settle(ws)
+        const after = await ws.getMember(identityHex)
+        if (!after || after.active) {
+          throw new Error('removal was appended but did not materialize — the kernel rejected it (insufficient role?) or the view has not caught up')
+        }
+        out({ removed: identityHex, eventId: b4a.toString(event.eventId, 'hex') },
+          `removed ${sanitize(target.displayName)} (${fingerprint(b4a.from(identityHex, 'hex'))}) — future writes revoked; read access is retained until workspace rotation`)
         break
       }
 

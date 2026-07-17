@@ -3,7 +3,25 @@ import z32 from 'z32'
 import { LIMITS, isRole, isActorKind } from '@orchard/protocol'
 
 const INVITE_PREFIX = 'orchard:'
-const BINDING_REQUEST_VERSION = 1
+const BINDING_REQUEST_VERSION = 2 // v2: adds single-use nonce + issuedAtMs
+
+// One bootstrap grammar for every shell: undefined/'' and the literal
+// 'public' mean "use the public DHT" (hyperswarm's default); anything else
+// is a comma-separated host:port list.
+export function parseBootstrap (spec) {
+  if (spec === undefined || spec === null || spec === '' || spec === 'public') return undefined
+  if (typeof spec !== 'string') throw new Error('bootstrap must be a string')
+  const nodes = spec.split(',').map(s => s.trim()).filter(Boolean)
+  if (nodes.length === 0) return undefined
+  for (const node of nodes) {
+    const idx = node.lastIndexOf(':')
+    const port = Number(node.slice(idx + 1))
+    if (idx < 1 || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`invalid bootstrap node '${node}' — expected host:port or the literal 'public'`)
+    }
+  }
+  return nodes
+}
 
 // The invite carries the read capability (workspace key + encryption key).
 // Anyone holding it can replicate and decrypt history — share it over a
@@ -36,6 +54,8 @@ export function serializeBindingRequest ({ binding, bindingProof }) {
     role: binding.role,
     actorKind: binding.actorKind,
     displayName: binding.displayName,
+    nonce: b4a.toString(binding.nonce, 'hex'),
+    issuedAtMs: binding.issuedAtMs,
     proof: b4a.toString(bindingProof, 'hex')
   })
 }
@@ -53,6 +73,10 @@ export function parseBindingRequest (input) {
     if (proof.byteLength === 0 || proof.byteLength > LIMITS.MAX_PROOF_BYTES) throw new Error()
     if (!isRole(raw.role) || !isActorKind(raw.actorKind)) throw new Error()
     if (typeof raw.displayName !== 'string') throw new Error()
+    const nonce = b4a.from(raw.nonce, 'hex')
+    if (nonce.byteLength !== 16) throw new Error()
+    if (!Number.isSafeInteger(raw.issuedAtMs) || raw.issuedAtMs < 0 ||
+      raw.issuedAtMs > LIMITS.MAX_TIMESTAMP_MS) throw new Error()
     return {
       binding: {
         workspaceId: key32('workspaceId'),
@@ -61,7 +85,9 @@ export function parseBindingRequest (input) {
         writerKey: key32('writerKey'),
         role: raw.role,
         actorKind: raw.actorKind,
-        displayName: raw.displayName
+        displayName: raw.displayName,
+        nonce,
+        issuedAtMs: raw.issuedAtMs
       },
       bindingProof: proof
     }

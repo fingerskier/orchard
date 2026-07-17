@@ -42,7 +42,7 @@ On every device (once):
 npm install        # postinstall applies patches/ (the hyperdht connection fix)
 ```
 
-Requirements: **Node >= 18** and a platform with `sodium-native` / `udx-native`
+Requirements: **Node >= 20** (the supported runtime, ADR 0005) and a platform with `sodium-native` / `udx-native`
 prebuilds (x64, arm64/aarch64, darwin, win32 are all covered).
 
 Gotchas seen in the wild:

@@ -8,5 +8,8 @@
     "@orchard/protocol": "*",
     "b4a": "1.8.1",
     "corestore": "7.11.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }
